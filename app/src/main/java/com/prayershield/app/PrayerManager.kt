@@ -1,9 +1,11 @@
 package com.prayershield.app
 
 import android.Manifest
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -19,6 +21,8 @@ import java.util.*
 object PrayerManager {
 
     private const val PREFS = "prayer_shield_prefs"
+    const val REMINDER_CHANNEL = "prayer_reminders"
+    const val SILENT_REMINDER_CHANNEL = "prayer_reminders_silent"
     val PRAYERS = listOf("Fajr", "Dhuhr", "Asr", "Maghrib", "Isha")
 
     // Default times in "minutes since midnight"
@@ -62,6 +66,14 @@ object PrayerManager {
 
     fun setPrayerTimeMinutes(context: Context, prayer: String, minutes: Int) {
         prefs(context).edit { putInt("time_$prayer", minutes) }
+    }
+
+    fun getUserName(context: Context): String {
+        return prefs(context).getString("user_name", "") ?: ""
+    }
+
+    fun setUserName(context: Context, name: String) {
+        prefs(context).edit { putString("user_name", name) }
     }
 
     fun isPrayed(context: Context, prayer: String): Boolean {
@@ -217,6 +229,7 @@ object PrayerManager {
     private const val AUTO_LOCATION_ENABLED = "auto_location_enabled"
     private const val UI_STYLE = "ui_style"
     private const val AMOLED_BLACK = "amoled_black"
+    private const val DYNAMIC_STREAK_BACKGROUND = "dynamic_streak_background"
     private const val SAFE_TIMES_ENABLED = "safe_times_enabled"
     private const val SAFE_START_MINUTES = "safe_start_minutes"
     private const val SAFE_END_MINUTES = "safe_end_minutes"
@@ -259,6 +272,14 @@ object PrayerManager {
         prefs(context).edit { putBoolean(AMOLED_BLACK, enabled) }
     }
 
+    fun isDynamicStreakBackgroundEnabled(context: Context): Boolean {
+        return prefs(context).getBoolean(DYNAMIC_STREAK_BACKGROUND, true)
+    }
+
+    fun setDynamicStreakBackgroundEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit { putBoolean(DYNAMIC_STREAK_BACKGROUND, enabled) }
+    }
+
     fun isSafeTimesEnabled(context: Context): Boolean {
         return prefs(context).getBoolean(SAFE_TIMES_ENABLED, false)
     }
@@ -290,6 +311,28 @@ object PrayerManager {
     }
 
     /**
+     * True when a reminder must stay quiet: during Safe Times (school/work),
+     * or whenever the phone is on silent/vibrate or in Do Not Disturb.
+     */
+    fun shouldRemindSilently(context: Context): Boolean {
+        if (isSafeTimeActive(context)) return true
+
+        val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        if (audio != null && audio.ringerMode != AudioManager.RINGER_MODE_NORMAL) return true
+
+        val notifications =
+            context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        if (notifications != null &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+            notifications.isNotificationPolicyAccessGranted &&
+            notifications.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL
+        ) {
+            return true
+        }
+        return false
+    }
+
+    /**
      * Logic for the "Smart Reminder": If Duhr window ends (start of Asr)
      * BEFORE safe time ends (school ends), and Duhr isn't prayed,
      * the user might miss Duhr while in school.
@@ -314,6 +357,12 @@ object PrayerManager {
         if (shouldNotifyForPrayerBreak(context)) {
             sendPrayerBreakNotification(context)
         }
+
+        // Edited or location-derived times must show up on the widgets now, not
+        // at the next 30-minute tick.
+        PrayerWidgetProvider.refreshAll(context)
+        PrayerGridWidgetProvider.refreshAll(context)
+        WidgetRefreshScheduler.scheduleNext(context)
     }
 
     private fun sendPrayerBreakNotification(context: Context) {
@@ -323,12 +372,23 @@ object PrayerManager {
             }
         }
 
-        val builder = NotificationCompat.Builder(context, "prayer_reminders")
+        val silent = shouldRemindSilently(context)
+        val builder = NotificationCompat.Builder(
+            context,
+            if (silent) SILENT_REMINDER_CHANNEL else REMINDER_CHANNEL
+        )
             .setSmallIcon(R.drawable.ic_tab_prayer)
             .setContentTitle("Dhuhr Prayer Break")
             .setContentText("Dhuhr will end before school does. Ask to pray now!")
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setPriority(
+                if (silent) NotificationCompat.PRIORITY_DEFAULT else NotificationCompat.PRIORITY_HIGH
+            )
+            .setSilent(silent)
             .setAutoCancel(true)
+        if (silent) {
+            // Below Android 8 there are no channels, so silence the notification itself.
+            builder.setSound(null).setVibrate(null)
+        }
 
         val notificationManager = NotificationManagerCompat.from(context)
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {

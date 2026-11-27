@@ -3,9 +3,17 @@
          color isn't available. -->
     <color name="fallback_primary">#2E7D32</color>
 
-    <!-- Widget colors. Overridden on Android 12+ (values-v31) to use the
-         system's wallpaper-derived palette so the widget matches the app. -->
-    <color name="widget_background">#2E7D32</color>
-    <color name="widget_on_background">#FFFFFF</color>
-    <color name="widget_on_background_secondary">#E0FFFFFF</color>
+    <!-- Widget palette. Fixed brand colors on every Android version so the
+         widgets match the app instead of the wallpaper accent. -->
+    <color name="widget_background">#0E1B3D</color>
+    <color name="widget_on_background">#F8F6F1</color>
+    <color name="widget_on_background_secondary">#8FA596</color>
+    <color name="widget_gold">#E3C88F</color>
+    <color name="widget_pill_background">#26E3C88F</color>
+    <color name="widget_card_stroke">#1FF8F6F1</color>
+    <color name="widget_state_done">#8FA596</color>
+    <color name="widget_state_active">#E3C88F</color>
+    <color name="widget_state_pending">#66F8F6F1</color>
+
+    <color name="launcher_background">#0D3B3B</color>
 </resources>

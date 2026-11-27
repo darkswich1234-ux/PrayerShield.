@@ -3,10 +3,11 @@ package com.prayershield.app
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.view.View
 import android.widget.RemoteViews
-import com.prayershield.app.R
 
 class PrayerWidgetProvider : AppWidgetProvider() {
 
@@ -17,7 +18,7 @@ class PrayerWidgetProvider : AppWidgetProvider() {
         fun refreshAll(context: Context) {
             val manager = AppWidgetManager.getInstance(context)
             val ids = manager.getAppWidgetIds(
-                android.content.ComponentName(context, PrayerWidgetProvider::class.java)
+                ComponentName(context, PrayerWidgetProvider::class.java)
             )
             if (ids.isNotEmpty()) {
                 val intent = Intent(context, PrayerWidgetProvider::class.java)
@@ -26,15 +27,106 @@ class PrayerWidgetProvider : AppWidgetProvider() {
                 context.sendBroadcast(intent)
             }
         }
+
+        /**
+         * Builds the full widget content. [onUpdate] renders this into each
+         * widget id; the debug render harness uses the same function so what it
+         * shows is exactly what the launcher shows.
+         */
+        internal fun buildViews(context: Context): RemoteViews {
+            val views = RemoteViews(context.packageName, R.layout.prayer_widget)
+
+            val activePrayer = PrayerManager.activeUnprayedWindow(context)
+            val streak = PrayerManager.getCurrentStreak(context)
+            views.setTextViewText(R.id.widgetStreak, streak.toString())
+            views.applyPrayerDots(context, activePrayer)
+
+            val markable = PrayerManager.PRAYERS.find { PrayerManager.canMarkPrayed(context, it) }
+            val nextPrayer = nextPrayerName(context)
+            val nextTime = nextPrayer?.let {
+                prayerTimeLabel(PrayerManager.getPrayerTimeMinutes(context, it))
+            }
+
+            when {
+                markable != null -> {
+                    // Just the prayer name: at a 2x1 cell the headline has ~90dp
+                    // beside the streak pill, so "Dhuhr is ready" would ellipsize.
+                    views.setTextViewText(R.id.widgetTitle, markable)
+                    views.setTextViewText(
+                        R.id.widgetSubtitle,
+                        context.getString(R.string.widget_unlock_hint)
+                    )
+                    views.setTextViewText(
+                        R.id.widgetMarkButton,
+                        context.getString(R.string.widget_mark_chip_short)
+                    )
+                    views.setViewVisibility(R.id.widgetMarkButton, View.VISIBLE)
+                    val markPending = markPendingIntent(
+                        context,
+                        PrayerWidgetProvider::class.java,
+                        ACTION_MARK_PRAYED,
+                        markable
+                    )
+                    views.setOnClickPendingIntent(R.id.widgetMarkButton, markPending)
+                    views.setWidgetDescription(
+                        R.id.widgetMarkButton,
+                        context.getString(R.string.widget_mark_button_format, markable)
+                    )
+                }
+                PrayerManager.allPrayedToday(context) -> {
+                    views.setTextViewText(
+                        R.id.widgetTitle,
+                        context.getString(R.string.all_caught_up)
+                    )
+                    views.setTextViewText(
+                        R.id.widgetSubtitle,
+                        if (nextPrayer != null && nextTime != null) {
+                            context.getString(
+                                R.string.widget_next_time_format,
+                                nextPrayer,
+                                nextTime
+                            )
+                        } else {
+                            context.getString(R.string.all_caught_up_sub)
+                        }
+                    )
+                    views.setViewVisibility(R.id.widgetMarkButton, View.GONE)
+                }
+                nextPrayer != null && nextTime != null -> {
+                    views.setTextViewText(
+                        R.id.widgetTitle,
+                        context.getString(R.string.widget_next_format, nextPrayer)
+                    )
+                    views.setTextViewText(
+                        R.id.widgetSubtitle,
+                        context.getString(R.string.widget_starts_at_format, nextTime)
+                    )
+                    views.setViewVisibility(R.id.widgetMarkButton, View.GONE)
+                }
+                else -> {
+                    views.setTextViewText(
+                        R.id.widgetTitle,
+                        context.getString(R.string.widget_no_prayer_set)
+                    )
+                    views.setTextViewText(R.id.widgetSubtitle, "")
+                    views.setViewVisibility(R.id.widgetMarkButton, View.GONE)
+                }
+            }
+
+            views.setOnClickPendingIntent(R.id.widgetRoot, openAppPendingIntent(context))
+            return views
+        }
     }
 
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
         if (PrayerManager.isAutoLocationEnabled(context)) {
             LocationUpdateWorker.schedule(context)
         }
+        val views = buildViews(context)
         for (id in appWidgetIds) {
-            updateWidget(context, appWidgetManager, id)
+            appWidgetManager.updateAppWidget(id, views)
         }
+        WidgetRefreshScheduler.scheduleNext(context)
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -45,94 +137,8 @@ class PrayerWidgetProvider : AppWidgetProvider() {
                 PrayerManager.markPrayed(context, prayer)
                 refreshAll(context)
                 PrayerGridWidgetProvider.refreshAll(context)
+                WidgetRefreshScheduler.scheduleNext(context)
             }
         }
-    }
-
-    private fun updateWidget(context: Context, manager: AppWidgetManager, widgetId: Int) {
-        val views = RemoteViews(context.packageName, R.layout.prayer_widget)
-
-        val activePrayer = PrayerManager.activeUnprayedWindow(context)
-        val streak = PrayerManager.getCurrentStreak(context)
-        views.setTextViewText(R.id.widgetStreak, context.getString(R.string.streak_format, streak.toString()))
-
-        val dotIds = mapOf(
-            "Fajr" to R.id.dotFajr,
-            "Dhuhr" to R.id.dotDhuhr,
-            "Asr" to R.id.dotAsr,
-            "Maghrib" to R.id.dotMaghrib,
-            "Isha" to R.id.dotIsha
-        )
-        for (prayer in PrayerManager.PRAYERS) {
-            val dotId = dotIds[prayer] ?: continue
-            val symbol = when {
-                PrayerManager.isPrayed(context, prayer) -> "✓"
-                prayer == activePrayer -> "●"
-                else -> "○"
-            }
-            views.setTextViewText(dotId, symbol)
-        }
-
-        val currentMarkable = PrayerManager.PRAYERS.find { PrayerManager.canMarkPrayed(context, it) }
-
-        if (currentMarkable != null) {
-            views.setTextViewText(R.id.widgetTitle, context.getString(R.string.widget_ready_format, currentMarkable))
-            views.setTextViewText(R.id.widgetSubtitle, context.getString(R.string.widget_mark_prompt))
-            views.setViewVisibility(R.id.widgetMarkButton, android.view.View.VISIBLE)
-            views.setTextViewText(R.id.widgetMarkButton, context.getString(R.string.widget_mark_button_format, currentMarkable))
-
-            val markIntent = Intent(context, PrayerWidgetProvider::class.java)
-            markIntent.action = ACTION_MARK_PRAYED
-            markIntent.putExtra(EXTRA_PRAYER, currentMarkable)
-            val markPending = PendingIntent.getBroadcast(
-                context, currentMarkable.hashCode(), markIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            views.setOnClickPendingIntent(R.id.widgetMarkButton, markPending)
-        } else {
-            val allPrayedToday = PrayerManager.PRAYERS.all { PrayerManager.isPrayed(context, it) }
-            val nextPrayer = nextUpcomingPrayer(context)
-            if (allPrayedToday) {
-                views.setTextViewText(R.id.widgetTitle, context.getString(R.string.all_caught_up))
-                views.setTextViewText(
-                    R.id.widgetSubtitle,
-                    if (nextPrayer != null) context.getString(R.string.widget_next_format, nextPrayer) else context.getString(R.string.all_caught_up_sub)
-                )
-            } else {
-                val markable = PrayerManager.PRAYERS.find { PrayerManager.canMarkPrayed(context, it) }
-                views.setTextViewText(R.id.widgetTitle, if (markable != null) context.getString(R.string.widget_ready_format, markable) else context.getString(R.string.not_yet_status))
-                views.setTextViewText(
-                    R.id.widgetSubtitle,
-                    if (markable != null) context.getString(R.string.widget_mark_prompt) else if (nextPrayer != null) context.getString(R.string.widget_next_format, nextPrayer) else context.getString(R.string.widget_no_prayer_set)
-                )
-            }
-            views.setViewVisibility(R.id.widgetMarkButton, android.view.View.GONE)
-        }
-
-        // Tapping the widget body opens the app
-        val openIntent = Intent(context, MainActivity::class.java)
-        val openPending = PendingIntent.getActivity(
-            context, 0, openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        views.setOnClickPendingIntent(R.id.widgetRoot, openPending)
-
-        manager.updateAppWidget(widgetId, views)
-    }
-
-    private fun nextUpcomingPrayer(context: Context): String? {
-        val cal = java.util.Calendar.getInstance()
-        val nowMinutes = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
-        var best: String? = null
-        var bestDiff = Int.MAX_VALUE
-        for (prayer in PrayerManager.PRAYERS) {
-            val t = PrayerManager.getPrayerTimeMinutes(context, prayer)
-            val diff = if (t >= nowMinutes) t - nowMinutes else (t + 24 * 60) - nowMinutes
-            if (diff < bestDiff) {
-                bestDiff = diff
-                best = prayer
-            }
-        }
-        return best
     }
 }

@@ -1,11 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:minWidth="180dp"
-    android:minHeight="90dp"
+    android:minHeight="92dp"
     android:targetCellWidth="2"
     android:targetCellHeight="1"
+    android:minResizeWidth="150dp"
+    android:minResizeHeight="92dp"
+    android:maxResizeWidth="360dp"
+    android:maxResizeHeight="160dp"
     android:updatePeriodMillis="1800000"
     android:initialLayout="@layout/prayer_widget"
+    android:previewLayout="@layout/prayer_widget"
     android:resizeMode="horizontal|vertical"
     android:widgetCategory="home_screen|keyguard"
-    android:description="@string/app_name" />
+    android:description="@string/widget_compact_description" />

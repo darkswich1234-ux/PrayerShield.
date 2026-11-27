@@ -24,17 +24,26 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 import com.prayershield.app.*
 import com.prayershield.app.ui.theme.PrayerShieldTheme
-import java.text.SimpleDateFormat
 import java.util.*
 
 @Composable
@@ -70,6 +79,13 @@ fun MainContent(
     onAmoledToggle: (Boolean) -> Unit
 ) {
     var currentTab by remember { mutableStateOf(DashboardTab.PRAYERS) }
+    val navColors = NavigationBarItemDefaults.colors(
+        selectedIconColor = MaterialTheme.colorScheme.onSurface,
+        selectedTextColor = MaterialTheme.colorScheme.onSurface,
+        indicatorColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
+        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+    )
     
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -79,19 +95,22 @@ fun MainContent(
                     selected = currentTab == DashboardTab.PRAYERS,
                     onClick = { currentTab = DashboardTab.PRAYERS },
                     icon = { Icon(Icons.Default.Home, contentDescription = "Prayers") },
-                    label = { Text("Prayers") }
+                    label = { Text("Prayers") },
+                    colors = navColors
                 )
                 NavigationBarItem(
                     selected = currentTab == DashboardTab.APPS,
                     onClick = { currentTab = DashboardTab.APPS },
                     icon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = "Apps") },
-                    label = { Text("Apps") }
+                    label = { Text("Apps") },
+                    colors = navColors
                 )
                 NavigationBarItem(
                     selected = currentTab == DashboardTab.PROTECT,
                     onClick = { currentTab = DashboardTab.PROTECT },
-                    icon = { Icon(Icons.Default.Lock, contentDescription = "Protect") },
-                    label = { Text("Protect") }
+                    icon = { Icon(Icons.Default.Settings, contentDescription = "Settings") },
+                    label = { Text("Settings") },
+                    colors = navColors
                 )
             }
         }
@@ -114,54 +133,58 @@ fun PrayersTab(onRequestLocation: () -> Unit) {
     
     val doneToday = PrayerManager.PRAYERS.count { PrayerManager.isPrayed(context, it) }
     val allDone = doneToday == PrayerManager.PRAYERS.size
+    val dynamicStreakBackground = PrayerManager.isDynamicStreakBackgroundEnabled(context)
     
+    val nextPrayer = remember(activePrayer, allDone, doneToday) {
+        if (activePrayer != null || allDone) null
+        else {
+            val nowMinutes = Calendar.getInstance().let { it.get(Calendar.HOUR_OF_DAY) * 60 + it.get(Calendar.MINUTE) }
+            PrayerManager.PRAYERS.find { !PrayerManager.isPrayed(context, it) && PrayerManager.getPrayerTimeMinutes(context, it) > nowMinutes }
+                ?: PrayerManager.PRAYERS.firstOrNull { !PrayerManager.isPrayed(context, it) }
+        }
+    }
+
     val scrollState = rememberScrollState()
-    val dateStr = remember { SimpleDateFormat("EEEE, MMMM d", Locale.getDefault()).format(Date()) }
 
     Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(scrollState).padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+        modifier = Modifier.fillMaxSize().verticalScroll(scrollState).padding(horizontal = 20.dp, vertical = 16.dp)
     ) {
-        Text(dateStr, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        
-        Spacer(Modifier.height(32.dp))
-        
-        // Streak Ring
-        Box(contentAlignment = Alignment.Center, modifier = Modifier.size(240.dp)) {
-            CircularProgressIndicator(
-                progress = { doneToday / 5f },
-                modifier = Modifier.fillMaxSize(),
-                strokeWidth = 12.dp,
-                trackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
-                strokeCap = StrokeCap.Round
-            )
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(streak.toString(), fontSize = 64.sp, fontWeight = FontWeight.Bold)
-                Text("Day Streak", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
+        DashboardHeader(streak = streak, userName = PrayerManager.getUserName(context))
 
-        Spacer(Modifier.height(48.dp))
-        
-        NextGoalCard(activePrayer, allDone)
+        Spacer(Modifier.height(20.dp))
 
-        Spacer(Modifier.height(32.dp))
-        
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            PrayerManager.PRAYERS.forEach { prayer ->
-                PrayerCard(prayer, activePrayer) {
-                    streak = PrayerManager.getCurrentStreak(context)
-                    activePrayer = PrayerManager.activeUnprayedWindow(context)
-                    PrayerWidgetProvider.refreshAll(context)
-                    PrayerGridWidgetProvider.refreshAll(context)
+        PrayerProgressCard(
+            streak = streak,
+            doneToday = doneToday,
+            activePrayer = activePrayer,
+            allDone = allDone,
+            nextPrayer = nextPrayer,
+            dynamicSky = dynamicStreakBackground
+        )
+
+        Spacer(Modifier.height(20.dp))
+
+        PrayerManager.PRAYERS.chunked(3).forEach { rowPrayers ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                rowPrayers.forEach { prayer ->
+                    PrayerCard(prayer, activePrayer, Modifier.weight(1f)) {
+                        streak = PrayerManager.getCurrentStreak(context)
+                        activePrayer = PrayerManager.activeUnprayedWindow(context)
+                        PrayerWidgetProvider.refreshAll(context)
+                        PrayerGridWidgetProvider.refreshAll(context)
+                    }
+                }
+                repeat(3 - rowPrayers.size) {
+                    Spacer(Modifier.weight(1f))
                 }
             }
+            Spacer(Modifier.height(12.dp))
         }
 
-        Spacer(Modifier.height(40.dp))
+        Spacer(Modifier.height(28.dp))
 
         Button(
             onClick = onRequestLocation,
@@ -188,80 +211,237 @@ fun PrayersTab(onRequestLocation: () -> Unit) {
 }
 
 @Composable
-fun NextGoalCard(activePrayer: String?, allDone: Boolean) {
-    val context = LocalContext.current
-    val cardColor = if (activePrayer != null) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primary
-    val onCardColor = if (activePrayer != null) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimary
-    
-    val nextPrayerName = remember(activePrayer, allDone) {
-        if (activePrayer != null || allDone) null
-        else {
-            val nowMinutes = Calendar.getInstance().let { it.get(Calendar.HOUR_OF_DAY) * 60 + it.get(Calendar.MINUTE) }
-            PrayerManager.PRAYERS.find { !PrayerManager.isPrayed(context, it) && PrayerManager.getPrayerTimeMinutes(context, it) > nowMinutes }
-                ?: PrayerManager.PRAYERS.firstOrNull { !PrayerManager.isPrayed(context, it) }
+fun DashboardHeader(streak: Int, userName: String) {
+    val greeting = remember {
+        when (Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) {
+            in 4..11 -> "Good morning,"
+            in 12..16 -> "Good afternoon,"
+            in 17..21 -> "Good evening,"
+            else -> "Peaceful night,"
         }
+    }
+    val pillColor = MaterialTheme.colorScheme.surface
+    val accent = Color(0xFF8FA596)
+    val displayName = userName.trim().ifBlank { "Assalamu alaikum" }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val compact = maxWidth < 340.dp
+
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = greeting,
+                    fontSize = if (compact) 13.sp else 14.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = displayName,
+                    fontSize = if (compact) 20.sp else 24.sp,
+                    lineHeight = if (compact) 24.sp else 29.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    // Two lines keep longer names readable instead of clipping them.
+                    maxLines = 2
+                )
+            }
+            Spacer(Modifier.width(if (compact) 8.dp else 12.dp))
+            Surface(shape = RoundedCornerShape(50), color = pillColor) {
+                Row(
+                    modifier = Modifier.padding(
+                        horizontal = if (compact) 11.dp else 14.dp,
+                        vertical = if (compact) 8.dp else 9.dp
+                    ),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = streak.toString(),
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Canvas(modifier = Modifier.size(if (compact) 16.dp else 20.dp)) {
+                        drawMoon(
+                            center = Offset(size.width / 2f, size.height / 2f),
+                            radius = size.minDimension * 0.40f,
+                            color = accent,
+                            cutoutColor = pillColor
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private data class SkyPalette(val top: Color, val bottom: Color, val ink: Color)
+
+private val NoorIvory = Color(0xFFF8F6F1)
+private val NoorNavy = Color(0xFF0E1B3D)
+
+// Sky gradients from the newer build, chosen by the prayer in focus.
+private fun skyPalette(focus: String?): SkyPalette = when (focus) {
+    "Fajr" -> SkyPalette(Color(0xFF1E2A5A), Color(0xFF7A6BAE), NoorIvory)
+    "Dhuhr" -> SkyPalette(Color(0xFF4F9BE0), Color(0xFFD9F0FB), NoorNavy)
+    "Asr" -> SkyPalette(Color(0xFF5C86C4), Color(0xFFF2D9A6), NoorNavy)
+    "Maghrib" -> SkyPalette(Color(0xFF3B2F6B), Color(0xFFF2875E), NoorIvory)
+    "Isha" -> SkyPalette(Color(0xFF060B1F), Color(0xFF1B2A4E), NoorIvory)
+    else -> {
+        val cal = Calendar.getInstance()
+        val hour = cal.get(Calendar.HOUR_OF_DAY) + cal.get(Calendar.MINUTE) / 60f
+        when {
+            hour in 5f..8f -> SkyPalette(Color(0xFF9DB8DE), Color(0xFFF7C9A6), NoorNavy)
+            hour in 8f..16f -> SkyPalette(Color(0xFF6FA8DC), Color(0xFFD6ECF8), NoorNavy)
+            hour in 16f..18.5f -> SkyPalette(Color(0xFF4A4E8C), Color(0xFFF09A6B), NoorIvory)
+            else -> SkyPalette(Color(0xFF060B1F), Color(0xFF1B2A4E), NoorIvory)
+        }
+    }
+}
+
+@Composable
+fun PrayerProgressCard(
+    streak: Int,
+    doneToday: Int,
+    activePrayer: String?,
+    allDone: Boolean,
+    nextPrayer: String?,
+    dynamicSky: Boolean = true
+) {
+    val context = LocalContext.current
+    val focus = activePrayer ?: nextPrayer
+    val sky = remember(focus) { skyPalette(focus) }
+    val skyTop = if (dynamicSky) sky.top else MaterialTheme.colorScheme.surface
+    val skyBottom = if (dynamicSky) sky.bottom else MaterialTheme.colorScheme.surface
+    val ink = if (dynamicSky) sky.ink else MaterialTheme.colorScheme.onSurface
+    val gold = Color(0xFFE3C88F)
+    val track = ink.copy(alpha = 0.25f)
+    val heroShape = RoundedCornerShape(28.dp)
+    val nextTime = nextPrayer?.let { minutesToLabel(PrayerManager.getPrayerTimeMinutes(context, it)) }
+    val statusText = when {
+        activePrayer != null -> "$activePrayer due now"
+        allDone -> "All done"
+        nextPrayer != null -> "Next: $nextPrayer"
+        else -> "All done"
+    }
+    val detailText = when {
+        activePrayer != null -> "Complete it to unlock your apps."
+        allDone -> "Every prayer marked for today"
+        nextTime != null -> "Starts at $nextTime"
+        else -> ""
     }
 
     Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(containerColor = cardColor)
+        modifier = Modifier.fillMaxWidth().background(
+            Brush.verticalGradient(listOf(skyTop, skyBottom)),
+            heroShape
+        ),
+        shape = heroShape,
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent)
     ) {
-        Column(modifier = Modifier.padding(20.dp)) {
-            Text(
-                text = when {
-                    activePrayer != null -> "$activePrayer is due now"
-                    allDone -> "All caught up! 🎉"
-                    nextPrayerName != null -> "Next: $nextPrayerName"
-                    else -> "Prepare for prayer"
-                },
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                color = onCardColor
-            )
-            Text(
-                text = when {
-                    activePrayer != null -> "Complete it to unlock your apps."
-                    allDone -> "Every prayer marked for today"
-                    nextPrayerName != null -> "Starts at ${minutesToLabel(PrayerManager.getPrayerTimeMinutes(context, nextPrayerName))}"
-                    else -> "Check your schedule below"
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = onCardColor
-            )
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(modifier = Modifier.fillMaxWidth().height(268.dp)) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val strokeWidth = 12.dp.toPx()
+                    val centerX = size.width / 2f
+                    val radius = size.width / 2f - 30.dp.toPx()
+                    val centerY = 30.dp.toPx() + radius
+                    // Matches the reference: a shallow 172-degree dome of thick gold beads.
+                    val startAngle = 184f
+                    val totalSweep = 172f
+                    val gap = 9f
+                    val segments = PrayerManager.PRAYERS.size
+                    val segmentSweep = (totalSweep - gap * (segments - 1)) / segments
+                    // One bead per prayer: a bead turns gold when that prayer is done.
+                    val filled = doneToday.coerceIn(0, segments)
 
-            if (!PrayerManager.isSleepShieldSyncEnabled(context)) {
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "For more accurate Fajr times link Prayer Shield to Sleep Shield in Settings.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = onCardColor.copy(alpha = 0.8f)
-                )
+                    for (i in 0 until segments) {
+                        drawArc(
+                            color = if (i < filled) gold else track,
+                            startAngle = startAngle + i * (segmentSweep + gap),
+                            sweepAngle = segmentSweep,
+                            useCenter = false,
+                            topLeft = Offset(centerX - radius, centerY - radius),
+                            size = Size(radius * 2, radius * 2),
+                            style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+                        )
+                    }
+
+                    // The sun and crescent sit just below the open ends of the arch.
+                    val endsY = centerY - radius * 0.0698f
+                    drawSun(
+                        center = Offset(16.dp.toPx(), endsY + 66.dp.toPx()),
+                        radius = 11.dp.toPx(),
+                        color = Color(0xFFF2C14E)
+                    )
+                    drawCrescent(
+                        center = Offset(size.width - 17.dp.toPx(), endsY + 66.dp.toPx()),
+                        radius = 13.dp.toPx(),
+                        color = NoorIvory.copy(alpha = 0.32f)
+                    )
+                }
+
+                Column(
+                    modifier = Modifier.align(Alignment.Center).offset(y = 40.dp).padding(horizontal = 16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = streak.toString(),
+                        fontSize = 48.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = ink
+                    )
+                    Text(
+                        text = "Today",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = ink.copy(alpha = 0.72f)
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = statusText,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = ink,
+                        maxLines = 1
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = detailText,
+                        fontSize = 12.sp,
+                        color = ink.copy(alpha = 0.78f),
+                        textAlign = TextAlign.Center,
+                        maxLines = 2
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-fun PrayerCard(prayer: String, activePrayer: String?, onMarked: () -> Unit) {
+fun PrayerCard(
+    prayer: String,
+    activePrayer: String?,
+    modifier: Modifier = Modifier,
+    onMarked: () -> Unit
+) {
     val context = LocalContext.current
     val isPrayed = PrayerManager.isPrayed(context, prayer)
-    val isActive = prayer == activePrayer
-    
-    val bgColor = when {
-        isPrayed -> MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
-        isActive -> MaterialTheme.colorScheme.errorContainer
-        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+    val isActive = prayer == activePrayer && !isPrayed
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val cardColor = when {
+        isPrayed || isActive -> Color(0xFF172A51)
+        dark -> Color(0xFF1A1A1A)
+        else -> MaterialTheme.colorScheme.surface
     }
-
-    val onColor = when {
-        isPrayed -> MaterialTheme.colorScheme.primary
-        isActive -> MaterialTheme.colorScheme.onErrorContainer
-        else -> MaterialTheme.colorScheme.onSurface
-    }
+    val titleColor = if (isPrayed || isActive) Color(0xFFF8F6F1) else MaterialTheme.colorScheme.onSurface
+    val mutedColor = if (isPrayed || isActive) Color(0xFFC3C9D6) else MaterialTheme.colorScheme.onSurfaceVariant
+    val iconColor = if (isPrayed || isActive) Color(0xFFF8F6F1) else Color(0xFFAAAFBB)
 
     Card(
-        modifier = Modifier.width(110.dp).clickable(enabled = !isPrayed) {
+        modifier = modifier.height(128.dp).clickable(enabled = !isPrayed) {
             if (PrayerManager.canMarkPrayed(context, prayer)) {
                 PrayerManager.markPrayed(context, prayer)
                 onMarked()
@@ -271,20 +451,111 @@ fun PrayerCard(prayer: String, activePrayer: String?, onMarked: () -> Unit) {
             }
         },
         shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(containerColor = bgColor)
+        colors = CardDefaults.cardColors(containerColor = cardColor),
+        border = if (isActive) BorderStroke(1.5.dp, Color(0xFFE3C88F)) else null
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Text(prayer, fontWeight = FontWeight.Bold, color = onColor)
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = minutesToLabel(PrayerManager.getPrayerTimeMinutes(context, prayer)),
-                style = MaterialTheme.typography.bodySmall,
-                color = onColor.copy(alpha = 0.7f)
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(if (isPrayed) "✓ Done" else if (isActive) "Due" else "○ Wait", style = MaterialTheme.typography.labelSmall, color = onColor)
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val compact = maxWidth < 96.dp
+            val nameSize = if (compact) 14.sp else 17.sp
+            val smallSize = if (compact) 11.sp else 13.sp
+            val iconSize = if (compact) 20.dp else 26.dp
+
+            Column(modifier = Modifier.fillMaxSize().padding(if (compact) 10.dp else 14.dp)) {
+                Box(modifier = Modifier.size(iconSize), contentAlignment = Alignment.Center) {
+                    when {
+                        isPrayed -> Box(
+                            modifier = Modifier.size(iconSize).clip(CircleShape).background(Color(0xFF8FA596)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = null,
+                                modifier = Modifier.size(iconSize * 0.62f),
+                                tint = Color(0xFFF8F6F1)
+                            )
+                        }
+                        isActive -> Box(
+                            modifier = Modifier.size(iconSize).clip(CircleShape)
+                                .background(if (dark) Color(0xFF2C2C2E) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                        )
+                        else -> Canvas(modifier = Modifier.size(iconSize)) {
+                            val r = size.minDimension / 2f
+                            if (prayer == "Dhuhr" || prayer == "Asr") {
+                                drawSun(Offset(r, r), r * 0.86f, iconColor)
+                            } else {
+                                drawMoon(Offset(r, r), r * 0.78f, iconColor, cardColor)
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                Text(
+                    text = prayer,
+                    fontSize = nameSize,
+                    fontWeight = FontWeight.Bold,
+                    color = titleColor,
+                    maxLines = 1
+                )
+                Text(
+                    text = minutesToLabel(PrayerManager.getPrayerTimeMinutes(context, prayer)),
+                    fontSize = smallSize,
+                    color = mutedColor,
+                    maxLines = 1
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = when {
+                        isPrayed -> "Done"
+                        isActive -> "Due"
+                        else -> "Upcoming"
+                    },
+                    fontSize = smallSize,
+                    fontWeight = if (isPrayed) FontWeight.Bold else FontWeight.Normal,
+                    color = mutedColor,
+                    maxLines = 1
+                )
+            }
         }
     }
+}
+
+private fun DrawScope.drawSun(center: Offset, radius: Float, color: Color) {
+    drawCircle(color = color, radius = radius * 0.5f, center = center)
+    for (i in 0 until 8) {
+        val angle = Math.toRadians((i * 45).toDouble())
+        val dx = (Math.cos(angle) * radius).toFloat()
+        val dy = (Math.sin(angle) * radius).toFloat()
+        drawLine(
+            color = color,
+            start = Offset(center.x + dx * 0.75f, center.y + dy * 0.75f),
+            end = Offset(center.x + dx, center.y + dy),
+            strokeWidth = radius * 0.16f,
+            cap = StrokeCap.Round
+        )
+    }
+}
+
+private fun DrawScope.drawMoon(center: Offset, radius: Float, color: Color, cutoutColor: Color) {
+    drawCircle(color = color, radius = radius, center = center)
+    drawCircle(
+        color = cutoutColor,
+        radius = radius * 0.86f,
+        center = Offset(center.x + radius * 0.46f, center.y - radius * 0.14f)
+    )
+}
+
+private fun DrawScope.drawCrescent(center: Offset, radius: Float, color: Color) {
+    val outer = Path().apply { addOval(Rect(center = center, radius = radius)) }
+    val inner = Path().apply {
+        addOval(
+            Rect(
+                center = Offset(center.x + radius * 0.46f, center.y - radius * 0.14f),
+                radius = radius * 0.86f
+            )
+        )
+    }
+    val crescent = Path().apply { op(outer, inner, PathOperation.Difference) }
+    drawPath(path = crescent, color = color)
 }
 
 @Composable
@@ -450,6 +721,8 @@ fun ProtectTab(onSwitchToClassic: () -> Unit, isAmoled: Boolean, onAmoledToggle:
     var isProtectSettings by remember { mutableStateOf(PrayerManager.isProtectSettingsEnabled(context)) }
     var isAutoLocation by remember { mutableStateOf(PrayerManager.isAutoLocationEnabled(context)) }
     var isSafeTimes by remember { mutableStateOf(PrayerManager.isSafeTimesEnabled(context)) }
+    var userName by remember { mutableStateOf(PrayerManager.getUserName(context)) }
+    var dynamicSky by remember { mutableStateOf(PrayerManager.isDynamicStreakBackgroundEnabled(context)) }
     
     val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
     val adminComp = ComponentName(context, PrayerShieldDeviceAdminReceiver::class.java)
@@ -460,7 +733,21 @@ fun ProtectTab(onSwitchToClassic: () -> Unit, isAmoled: Boolean, onAmoledToggle:
         Spacer(Modifier.height(12.dp))
         
         SettingsCard {
+            NameSettingRow(userName) {
+                userName = it
+                PrayerManager.setUserName(context, it)
+            }
+            Spacer(Modifier.height(16.dp))
             ToggleRow("AMOLED Black", "True black background for OLED screens.", isAmoled, onAmoledToggle)
+            Spacer(Modifier.height(16.dp))
+            ToggleRow(
+                "Dynamic Streak Background",
+                "Sky gradient that changes with the prayer in focus.",
+                dynamicSky
+            ) {
+                dynamicSky = it
+                PrayerManager.setDynamicStreakBackgroundEnabled(context, it)
+            }
             Spacer(Modifier.height(16.dp))
             Button(
                 onClick = {
@@ -584,6 +871,56 @@ fun ProtectTab(onSwitchToClassic: () -> Unit, isAmoled: Boolean, onAmoledToggle:
         ) {
             Text("Reset Today's Progress")
         }
+    }
+}
+
+@Composable
+fun NameSettingRow(name: String, onNameChange: (String) -> Unit) {
+    var showDialog by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier.fillMaxWidth().clickable { showDialog = true },
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text("Your Name", fontWeight = FontWeight.Bold)
+            Text(
+                text = name.ifBlank { "Shown in the dashboard greeting" },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Text("Edit", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+    }
+
+    if (showDialog) {
+        var draft by remember { mutableStateOf(name) }
+        AlertDialog(
+            onDismissRequest = { showDialog = false },
+            title = { Text("Your name") },
+            text = {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { if (it.length <= 24) draft = it },
+                    singleLine = true,
+                    placeholder = { Text("e.g. Mohammad") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onNameChange(draft.trim())
+                    showDialog = false
+                }) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 

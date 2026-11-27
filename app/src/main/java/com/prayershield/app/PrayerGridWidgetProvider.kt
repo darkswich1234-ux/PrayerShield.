@@ -1,13 +1,10 @@
 package com.prayershield.app
 
-import com.prayershield.app.R
-import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.view.View
 import android.widget.RemoteViews
 
 class PrayerGridWidgetProvider : AppWidgetProvider() {
@@ -15,6 +12,21 @@ class PrayerGridWidgetProvider : AppWidgetProvider() {
     companion object {
         const val ACTION_MARK_PRAYED = "com.prayershield.app.ACTION_MARK_PRAYED_GRID_WIDGET"
         const val EXTRA_PRAYER = "extra_prayer"
+
+        private val PRAYER_ROWS = mapOf(
+            "Fajr" to R.id.gridRowFajr,
+            "Dhuhr" to R.id.gridRowDhuhr,
+            "Asr" to R.id.gridRowAsr,
+            "Maghrib" to R.id.gridRowMaghrib,
+            "Isha" to R.id.gridRowIsha
+        )
+        private val PRAYER_TIME_IDS = mapOf(
+            "Fajr" to R.id.gridTimeFajr,
+            "Dhuhr" to R.id.gridTimeDhuhr,
+            "Asr" to R.id.gridTimeAsr,
+            "Maghrib" to R.id.gridTimeMaghrib,
+            "Isha" to R.id.gridTimeIsha
+        )
 
         fun refreshAll(context: Context) {
             val manager = AppWidgetManager.getInstance(context)
@@ -28,15 +40,81 @@ class PrayerGridWidgetProvider : AppWidgetProvider() {
                 context.sendBroadcast(intent)
             }
         }
+
+        /** Builds the grid widget; shared with the debug render harness. */
+        internal fun buildViews(context: Context): RemoteViews {
+            val views = RemoteViews(context.packageName, R.layout.prayer_widget_grid)
+
+            val activePrayer = PrayerManager.activeUnprayedWindow(context)
+            views.applyPrayerDots(context, activePrayer)
+            views.setTextViewText(
+                R.id.gridStreak,
+                PrayerManager.getCurrentStreak(context).toString()
+            )
+
+            for (prayer in PrayerManager.PRAYERS) {
+                val timeId = PRAYER_TIME_IDS[prayer] ?: continue
+                views.setTextViewText(
+                    timeId,
+                    prayerTimeLabel(PrayerManager.getPrayerTimeMinutes(context, prayer))
+                )
+
+                val rowId = PRAYER_ROWS[prayer] ?: continue
+                // Each row is its own one-tap mark, so the widget needs no
+                // extra button row (and therefore no row that could clip).
+                val markable = PrayerManager.canMarkPrayed(context, prayer)
+                views.setOnClickPendingIntent(
+                    rowId,
+                    markPendingIntent(
+                        context,
+                        PrayerGridWidgetProvider::class.java,
+                        ACTION_MARK_PRAYED,
+                        prayer
+                    )
+                )
+                val state = when {
+                    PrayerManager.isPrayed(context, prayer) -> R.string.widget_state_prayed
+                    prayer == activePrayer -> R.string.widget_state_due
+                    else -> R.string.widget_state_upcoming
+                }
+                val description = context.getString(
+                    R.string.widget_row_desc_format,
+                    prayer,
+                    prayerTimeLabel(PrayerManager.getPrayerTimeMinutes(context, prayer)),
+                    context.getString(state)
+                ) + if (markable) {
+                    ". " + context.getString(R.string.widget_row_tap_hint)
+                } else {
+                    ""
+                }
+                views.setWidgetDescription(rowId, description)
+            }
+
+            val markable = PrayerManager.PRAYERS.find { PrayerManager.canMarkPrayed(context, it) }
+            val nextPrayer = nextPrayerName(context)
+            val status = when {
+                markable != null -> context.getString(R.string.widget_grid_ready_format, markable)
+                PrayerManager.allPrayedToday(context) -> context.getString(R.string.all_caught_up)
+                // The time would push the header past the streak pill at 2x2,
+                // and every row already shows its own time.
+                nextPrayer != null -> context.getString(R.string.widget_next_format, nextPrayer)
+                else -> context.getString(R.string.widget_no_prayer_set)
+            }
+            views.setTextViewText(R.id.gridWidgetStatus, status)
+            views.setOnClickPendingIntent(R.id.gridWidgetRoot, openAppPendingIntent(context))
+            return views
+        }
     }
 
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
         if (PrayerManager.isAutoLocationEnabled(context)) {
             LocationUpdateWorker.schedule(context)
         }
+        val views = buildViews(context)
         for (id in appWidgetIds) {
-            updateWidget(context, appWidgetManager, id)
+            appWidgetManager.updateAppWidget(id, views)
         }
+        WidgetRefreshScheduler.scheduleNext(context)
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -47,64 +125,8 @@ class PrayerGridWidgetProvider : AppWidgetProvider() {
                 PrayerManager.markPrayed(context, prayer)
                 refreshAll(context)
                 PrayerWidgetProvider.refreshAll(context)
+                WidgetRefreshScheduler.scheduleNext(context)
             }
         }
-    }
-
-    private fun updateWidget(context: Context, manager: AppWidgetManager, widgetId: Int) {
-        val views = RemoteViews(context.packageName, R.layout.prayer_widget_grid)
-
-        val dotIds = mapOf(
-            "Fajr" to R.id.dotFajr,
-            "Dhuhr" to R.id.dotDhuhr,
-            "Asr" to R.id.dotAsr,
-            "Maghrib" to R.id.dotMaghrib,
-            "Isha" to R.id.dotIsha
-        )
-
-        val activePrayer = PrayerManager.activeUnprayedWindow(context)
-
-        for (prayer in PrayerManager.PRAYERS) {
-            val dotId = dotIds[prayer] ?: continue
-            val symbol = when {
-                PrayerManager.isPrayed(context, prayer) -> "✓"
-                prayer == activePrayer -> "●"
-                else -> "○"
-            }
-            views.setTextViewText(dotId, symbol)
-        }
-
-        val streak = PrayerManager.getCurrentStreak(context)
-        views.setTextViewText(R.id.gridStreak, context.getString(R.string.streak_format, streak.toString()))
-
-        val currentMarkable = PrayerManager.PRAYERS.find { PrayerManager.canMarkPrayed(context, it) }
-
-        if (currentMarkable != null) {
-            views.setTextViewText(R.id.gridWidgetStatus, context.getString(R.string.widget_ready_format, currentMarkable))
-            views.setViewVisibility(R.id.gridMarkButton, View.VISIBLE)
-            views.setTextViewText(R.id.gridMarkButton, context.getString(R.string.widget_mark_button_format, currentMarkable))
-
-            val markIntent = Intent(context, PrayerGridWidgetProvider::class.java).apply {
-                action = ACTION_MARK_PRAYED
-                putExtra(EXTRA_PRAYER, currentMarkable)
-            }
-            val markPending = PendingIntent.getBroadcast(
-                context, currentMarkable.hashCode(), markIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            views.setOnClickPendingIntent(R.id.gridMarkButton, markPending)
-        } else {
-            views.setTextViewText(R.id.gridWidgetStatus, context.getString(R.string.app_name))
-            views.setViewVisibility(R.id.gridMarkButton, View.GONE)
-        }
-
-        val openIntent = Intent(context, MainActivity::class.java)
-        val openPending = PendingIntent.getActivity(
-            context, 0, openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        views.setOnClickPendingIntent(R.id.gridWidgetRoot, openPending)
-
-        manager.updateAppWidget(widgetId, views)
     }
 }

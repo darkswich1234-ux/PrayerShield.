@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The debug build installs next to the real app; a distinct name keeps the
+         two apart in the launcher and the widget picker. -->
+    <string name="app_name">Prayer Shield Dev</string>
+</resources>
