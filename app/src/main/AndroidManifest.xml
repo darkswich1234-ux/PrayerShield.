@@ -18,6 +18,8 @@
     <application
         android:name=".PrayerShieldApp"
         android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
@@ -95,10 +97,13 @@
             </intent-filter>
         </receiver>
 
+        <!-- Prayer times are read inside the app only. This used to be exported
+             for the Sleep Shield sync checkbox, which let any installed app read
+             the Fajr time (and whether sync was on). -->
         <provider
             android:name=".PrayerDataProvider"
             android:authorities="${applicationId}.prayerdata"
-            android:exported="true"
+            android:exported="false"
             android:grantUriPermissions="false" />
 
     </application>

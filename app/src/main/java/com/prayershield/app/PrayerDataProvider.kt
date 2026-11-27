@@ -32,8 +32,10 @@ class PrayerDataProvider : ContentProvider() {
         sortOrder: String?
     ): Cursor? {
         val context = context ?: return null
+        // An unknown path must not be able to take the process down; answer it
+        // with an empty cursor instead of throwing.
         if (uri.path != "/today") {
-            throw IllegalArgumentException("Unknown URI: $uri")
+            return MatrixCursor(COLUMNS)
         }
 
         val syncEnabled = PrayerManager.isSleepShieldSyncEnabled(context)
