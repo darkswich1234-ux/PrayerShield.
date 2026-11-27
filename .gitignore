@@ -16,3 +16,8 @@ local.properties
 
 # Built APKs are published as GitHub release assets, not committed
 dist/
+
+# Release signing material never gets committed
+keystore.properties
+*.jks
+*.keystore
