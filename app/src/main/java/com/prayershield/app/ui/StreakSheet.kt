@@ -21,13 +21,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -38,6 +43,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.prayershield.app.PrayerManager
+import com.prayershield.app.StreakApi
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -75,6 +84,8 @@ fun StreakSheet(onDismiss: () -> Unit) {
                 StreakCalendar()
                 Spacer(Modifier.height(14.dp))
                 CalendarLegend()
+                Spacer(Modifier.height(18.dp))
+                PublishSection()
             }
         }
     }
@@ -82,23 +93,24 @@ fun StreakSheet(onDismiss: () -> Unit) {
 
 @Composable
 private fun StreakHeader(onDismiss: () -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(modifier = Modifier.weight(1f)) {
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 "Your streak",
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f)
             )
-            Text(
-                "A day counts when all five prayers are marked.",
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            IconButton(onClick = onDismiss) {
+                Icon(Icons.Filled.Close, contentDescription = "Close")
+            }
         }
-        IconButton(onClick = onDismiss) {
-            Icon(Icons.Filled.Close, contentDescription = "Close")
-        }
+        Text(
+            "A day counts when all five prayers are marked.",
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 
@@ -325,5 +337,58 @@ private fun LegendDot(color: Color, label: String) {
         Box(modifier = Modifier.size(9.dp).clip(CircleShape).background(color))
         Spacer(Modifier.width(6.dp))
         Text(label, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun PublishSection() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var url by remember { mutableStateOf(StreakApi.publicUrl(context)) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        if (url == null) "Publish your streak" else "Published",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        url ?: "Creates a public link. Only your name, streak and today's five beads are sent.",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Button(
+                    onClick = {
+                        busy = true
+                        error = null
+                        scope.launch {
+                            val result = withContext(Dispatchers.IO) { runCatching { StreakApi.publish(context) } }
+                            busy = false
+                            result
+                                .onSuccess { url = it }
+                                .onFailure { error = it.message ?: "Could not publish" }
+                        }
+                    },
+                    enabled = !busy
+                ) {
+                    Text(if (busy) "…" else if (url == null) "Publish" else "Update")
+                }
+            }
+            error?.let {
+                Spacer(Modifier.height(8.dp))
+                Text(it, fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
+            }
+        }
     }
 }

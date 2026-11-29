@@ -158,11 +158,24 @@ object PrayerManager {
         }
 
         if (completed == 0) return
-        if (getFrozenDates(context).contains(yesterdayKey())) return
+
+        // A day that was frozen and later completed no longer needs the freeze.
+        val frozenDates = HashSet(getFrozenDates(context))
+        val alreadyCompleted = getCompletedDates(context)
+        val refundable = frozenDates.filter { alreadyCompleted.contains(it) }.toSet()
+        if (refundable.isNotEmpty()) {
+            frozenDates.removeAll(refundable)
+            prefs(context).edit { putStringSet(FROZEN_DATES, frozenDates) }
+        }
+
+        val kept = keptDates(context)
+        // Never freeze a day that is already complete — that would spend a freeze
+        // on nothing, which is exactly what the refund above undid.
+        if (kept.contains(yesterdayKey())) return
         if (getAvailableFreezes(context) <= 0) return
 
         val dayBefore = Calendar.getInstance().apply { add(Calendar.DATE, -2) }
-        val streakWasRunning = keptDates(context).contains(dateFormat.format(dayBefore.time))
+        val streakWasRunning = kept.contains(dateFormat.format(dayBefore.time))
         if (!streakWasRunning) return
 
         val frozen = HashSet(getFrozenDates(context)).apply { add(yesterdayKey()) }
