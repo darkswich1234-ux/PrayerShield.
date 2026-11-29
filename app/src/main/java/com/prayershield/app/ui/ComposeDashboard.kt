@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -45,6 +46,7 @@ import androidx.core.graphics.drawable.toBitmap
 import com.prayershield.app.*
 import com.prayershield.app.ui.theme.PrayerShieldTheme
 import java.util.*
+import kotlinx.coroutines.launch
 
 @Composable
 fun ComposeDashboard(
@@ -69,7 +71,7 @@ fun ComposeDashboard(
     }
 }
 
-enum class DashboardTab { PRAYERS, APPS, PROTECT }
+enum class DashboardTab { PRAYERS, LEAGUE, PROTECT }
 
 @Composable
 fun MainContent(
@@ -79,6 +81,7 @@ fun MainContent(
     onAmoledToggle: (Boolean) -> Unit
 ) {
     var currentTab by remember { mutableStateOf(DashboardTab.PRAYERS) }
+    var showApps by remember { mutableStateOf(false) }
     val navColors = NavigationBarItemDefaults.colors(
         selectedIconColor = MaterialTheme.colorScheme.onSurface,
         selectedTextColor = MaterialTheme.colorScheme.onSurface,
@@ -99,10 +102,10 @@ fun MainContent(
                     colors = navColors
                 )
                 NavigationBarItem(
-                    selected = currentTab == DashboardTab.APPS,
-                    onClick = { currentTab = DashboardTab.APPS },
-                    icon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = "Apps") },
-                    label = { Text("Apps") },
+                    selected = currentTab == DashboardTab.LEAGUE,
+                    onClick = { currentTab = DashboardTab.LEAGUE },
+                    icon = { Icon(Icons.Filled.Star, contentDescription = "League") },
+                    label = { Text("League") },
                     colors = navColors
                 )
                 NavigationBarItem(
@@ -118,8 +121,23 @@ fun MainContent(
         Box(modifier = Modifier.padding(padding).fillMaxSize()) {
             when (currentTab) {
                 DashboardTab.PRAYERS -> PrayersTab(onRequestLocation)
-                DashboardTab.APPS -> AppsTab()
-                DashboardTab.PROTECT -> ProtectTab(onSwitchToClassic, isAmoled, onAmoledToggle)
+                DashboardTab.LEAGUE -> LeagueTab()
+                DashboardTab.PROTECT -> if (showApps) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(start = 8.dp, top = 8.dp, end = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = { showApps = false }) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to settings")
+                            }
+                            Text("Blocked apps", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        }
+                        AppsTab()
+                    }
+                } else {
+                    ProtectTab(onSwitchToClassic, isAmoled, onAmoledToggle, onOpenApps = { showApps = true })
+                }
             }
         }
     }
@@ -132,10 +150,13 @@ fun PrayersTab(onRequestLocation: () -> Unit) {
     var activePrayer by remember { mutableStateOf(PrayerManager.activeUnprayedWindow(context)) }
     var showStreakSheet by remember { mutableStateOf(false) }
 
-    // Award freezes and protect a missed day once per open, not in a background job.
+    val scope = rememberCoroutineScope()
+
+    // Award freezes, protect a missed day and sync the public streak once per open.
     LaunchedEffect(Unit) {
         PrayerManager.syncStreak(context)
         streak = PrayerManager.getCurrentStreak(context)
+        StreakApi.autoPublish(context)
     }
     
     val doneToday = PrayerManager.PRAYERS.count { PrayerManager.isPrayed(context, it) }
@@ -175,25 +196,16 @@ fun PrayersTab(onRequestLocation: () -> Unit) {
 
         Spacer(Modifier.height(20.dp))
 
-        PrayerManager.PRAYERS.chunked(3).forEach { rowPrayers ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                rowPrayers.forEach { prayer ->
-                    PrayerCard(prayer, activePrayer, Modifier.weight(1f)) {
-                        PrayerManager.syncStreak(context)
-                        streak = PrayerManager.getCurrentStreak(context)
-                        activePrayer = PrayerManager.activeUnprayedWindow(context)
-                        PrayerWidgetProvider.refreshAll(context)
-                        PrayerGridWidgetProvider.refreshAll(context)
-                    }
-                }
-                repeat(3 - rowPrayers.size) {
-                    Spacer(Modifier.weight(1f))
-                }
+        PrayerManager.PRAYERS.forEach { prayer ->
+            PrayerRow(prayer, activePrayer) {
+                PrayerManager.syncStreak(context)
+                streak = PrayerManager.getCurrentStreak(context)
+                activePrayer = PrayerManager.activeUnprayedWindow(context)
+                PrayerWidgetProvider.refreshAll(context)
+                PrayerGridWidgetProvider.refreshAll(context)
+                scope.launch { StreakApi.autoPublish(context) }
             }
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
         }
 
         Spacer(Modifier.height(28.dp))
@@ -751,7 +763,12 @@ fun AppsTab() {
 }
 
 @Composable
-fun ProtectTab(onSwitchToClassic: () -> Unit, isAmoled: Boolean, onAmoledToggle: (Boolean) -> Unit) {
+fun ProtectTab(
+    onSwitchToClassic: () -> Unit,
+    isAmoled: Boolean,
+    onAmoledToggle: (Boolean) -> Unit,
+    onOpenApps: () -> Unit
+) {
     val context = LocalContext.current
     var isProtectSettings by remember { mutableStateOf(PrayerManager.isProtectSettingsEnabled(context)) }
     var isAutoLocation by remember { mutableStateOf(PrayerManager.isAutoLocationEnabled(context)) }
@@ -784,6 +801,20 @@ fun ProtectTab(onSwitchToClassic: () -> Unit, isAmoled: Boolean, onAmoledToggle:
                 PrayerManager.setDynamicStreakBackgroundEnabled(context, it)
             }
             Spacer(Modifier.height(16.dp))
+            Button(
+                onClick = onOpenApps,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            ) {
+                Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Blocked apps")
+            }
+            Spacer(Modifier.height(12.dp))
             Button(
                 onClick = {
                     PrayerManager.setUiStyle(context, "Classic")
@@ -976,7 +1007,7 @@ fun ToggleRow(title: String, desc: String, checked: Boolean, onCheckedChange: (B
     }
 }
 
-private fun minutesToLabel(minutes: Int): String {
+internal fun minutesToLabel(minutes: Int): String {
     val h = minutes / 60
     val m = minutes % 60
     val amPm = if (h < 12) "AM" else "PM"

@@ -3,20 +3,26 @@ package com.prayershield.app
 import android.content.Context
 import android.util.Base64
 import androidx.core.content.edit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.SecureRandom
+import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Locale
 
+data class LeagueEntry(val rank: Int, val name: String, val streak: Int, val week: Int)
+
 /**
- * Publishes a streak snapshot to the Prayer Shield streak API.
+ * Keeps the public streak in sync with the local one.
  *
- * The handle and its secret are generated on this device and stay in the local
- * preferences (which are already excluded from backups). The server only ever
- * sees the secret's SHA-256, and nothing is sent unless the user taps publish —
- * there is no background sync, worker or polling.
+ * A random handle and secret are generated on this device the first time the app
+ * needs them and stay in the local preferences (which are excluded from backups).
+ * Publishing happens on its own after the app opens or a prayer is marked, at most
+ * once every ten minutes — there is no upload button and no background service.
  */
 object StreakApi {
 
@@ -24,34 +30,58 @@ object StreakApi {
     private const val PREFS = "prayer_shield_prefs"
     private const val KEY_HANDLE = "streak_handle"
     private const val KEY_SECRET = "streak_secret"
+    private const val KEY_LAST_PUBLISH = "streak_last_publish"
     private const val TIMEOUT_MS = 12_000
+    private const val PUBLISH_GAP_MS = 10 * 60 * 1000L
     private const val ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
 
     private val random = SecureRandom()
 
-    /** The public page for this device's handle, or null until it has published once. */
-    fun publicUrl(context: Context): String? =
-        handle(context)?.let { pageUrl(it) }
+    /** The random league name for this install, created on first use. */
+    fun handle(context: Context): String {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        prefs.getString(KEY_HANDLE, null)?.let { return it }
+
+        val generated = "ps-" + (1..8).map { ALPHABET[random.nextInt(ALPHABET.length)] }.joinToString("")
+        val secret = newSecret()
+        prefs.edit {
+            putString(KEY_HANDLE, generated)
+            putString(KEY_SECRET, secret)
+        }
+        return generated
+    }
+
+    fun publicUrl(context: Context): String = pageUrl(handle(context))
+
+    /**
+     * Publishes in the background, throttled. Failures are swallowed on purpose:
+     * the local streak is the source of truth, the public one catches up later.
+     */
+    suspend fun autoPublish(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        if (now - prefs.getLong(KEY_LAST_PUBLISH, 0L) < PUBLISH_GAP_MS) return
+
+        val published = withContext(Dispatchers.IO) { runCatching { publish(context) }.isSuccess }
+        if (published) {
+            prefs.edit { putLong(KEY_LAST_PUBLISH, now) }
+        }
+    }
 
     fun publish(context: Context): String {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        var handle = prefs.getString(KEY_HANDLE, null)
-        var secret = prefs.getString(KEY_SECRET, null)
-
-        if (handle == null || secret == null) {
-            handle = newHandle(context)
-            secret = newSecret()
-            prefs.edit {
-                putString(KEY_HANDLE, handle)
-                putString(KEY_SECRET, secret)
-            }
+        val handle = handle(context)
+        val secret = prefs.getString(KEY_SECRET, null) ?: newSecret().also {
+            prefs.edit { putString(KEY_SECRET, it) }
         }
 
         val body = JSONObject().apply {
-            put("name", PrayerManager.getUserName(context).take(40))
+            // The public identity is the generated handle, never the user's name.
+            put("name", handle)
             put("streak", PrayerManager.getCurrentStreak(context))
             put("best", PrayerManager.getBestStreak(context))
             put("days", PrayerManager.getCompletedDates(context).size)
+            put("week", weekCount(context))
             put(
                 "beads",
                 PrayerManager.PRAYERS.joinToString("") {
@@ -60,10 +90,7 @@ object StreakApi {
             )
         }
 
-        val connection = (URL("$BASE_URL/v1/streaks/$handle").openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = TIMEOUT_MS
-            readTimeout = TIMEOUT_MS
+        val connection = open("$BASE_URL/v1/streaks/$handle", "POST").apply {
             doOutput = true
             setRequestProperty("content-type", "application/json")
             setRequestProperty("x-streak-key", secret)
@@ -71,12 +98,11 @@ object StreakApi {
 
         return try {
             connection.outputStream.use { it.write(body.toString().toByteArray()) }
-            val code = connection.responseCode
-            when {
-                code in 200..299 -> pageUrl(handle)
-                // Published moments ago; the snapshot on the server is already current.
-                code == 429 -> pageUrl(handle)
-                code == 403 -> throw IOException("That handle belongs to another device.")
+            when (val code = connection.responseCode) {
+                in 200..299 -> pageUrl(handle)
+                // Published moments ago; the stored snapshot is already current.
+                429 -> pageUrl(handle)
+                403 -> throw IOException("This league name belongs to another device.")
                 else -> throw IOException("Could not publish (server said $code).")
             }
         } finally {
@@ -84,28 +110,54 @@ object StreakApi {
         }
     }
 
+    suspend fun leaderboard(): List<LeagueEntry> = withContext(Dispatchers.IO) {
+        val connection = open("$BASE_URL/v1/leaderboard", "GET")
+        try {
+            if (connection.responseCode !in 200..299) throw IOException("Could not load the race.")
+            val payload = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+            val entries = payload.optJSONArray("entries") ?: return@withContext emptyList()
+            (0 until entries.length()).map { index ->
+                val entry = entries.getJSONObject(index)
+                LeagueEntry(
+                    rank = entry.optInt("rank", index + 1),
+                    name = entry.optString("name", "—"),
+                    streak = entry.optInt("streak"),
+                    week = entry.optInt("week")
+                )
+            }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun open(url: String, method: String) =
+        (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = method
+            connectTimeout = TIMEOUT_MS
+            readTimeout = TIMEOUT_MS
+            setRequestProperty("accept", "application/json")
+        }
+
     private fun pageUrl(handle: String) = "$BASE_URL/v1/streaks/$handle"
 
-    private fun handle(context: Context): String? =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_HANDLE, null)
-
-    private fun newHandle(context: Context): String {
-        val base = PrayerManager.getUserName(context)
-            .lowercase(Locale.US)
-            .filter { it in 'a'..'z' || it in '0'..'9' }
-            .take(12)
-            .ifBlank { "friend" }
-        val suffix = (1..5).map { ALPHABET[random.nextInt(ALPHABET.length)] }.joinToString("")
-        return "$base-$suffix"
+    /** Days completed since Monday, which is what the weekly race ranks. */
+    private fun weekCount(context: Context): Int {
+        val completed = PrayerManager.getCompletedDates(context)
+        val format = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val cal = Calendar.getInstance().apply {
+            firstDayOfWeek = Calendar.MONDAY
+            set(Calendar.DAY_OF_WEEK, Calendar.MONDAY)
+        }
+        var count = 0
+        repeat(7) {
+            if (completed.contains(format.format(cal.time))) count++
+            cal.add(Calendar.DATE, 1)
+        }
+        return count
     }
 
     private fun newSecret(): String =
         ByteArray(32)
             .also { random.nextBytes(it) }
-            .let {
-                Base64.encodeToString(
-                    it,
-                    Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP
-                )
-            }
+            .let { Base64.encodeToString(it, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP) }
 }

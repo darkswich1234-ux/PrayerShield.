@@ -1,5 +1,6 @@
 package com.prayershield.app.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,22 +22,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -44,9 +43,6 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.prayershield.app.PrayerManager
 import com.prayershield.app.StreakApi
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -57,9 +53,9 @@ private val Sage = Color(0xFF8FA596)
 private val Navy = Color(0xFF0E1B3D)
 
 /**
- * The streak drawer: current/best totals, streak freezes, and a calendar of the
- * days that kept the chain alive. Everything is read from the local preferences,
- * so opening it costs a handful of set lookups and no network or background work.
+ * The streak drawer: current/best totals, streak freezes, a calendar of kept days
+ * and the random league name this install publishes under. Everything is read from
+ * local preferences, so opening it costs no network or background work.
  */
 @Composable
 fun StreakSheet(onDismiss: () -> Unit) {
@@ -85,7 +81,7 @@ fun StreakSheet(onDismiss: () -> Unit) {
                 Spacer(Modifier.height(14.dp))
                 CalendarLegend()
                 Spacer(Modifier.height(18.dp))
-                PublishSection()
+                LeagueNameCard()
             }
         }
     }
@@ -116,7 +112,7 @@ private fun StreakHeader(onDismiss: () -> Unit) {
 
 @Composable
 private fun StreakNumbers() {
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val context = LocalContext.current
     val current = PrayerManager.getCurrentStreak(context)
     val best = PrayerManager.getBestStreak(context)
     val total = PrayerManager.getCompletedDates(context).size
@@ -147,7 +143,7 @@ private fun StatBox(label: String, value: String, modifier: Modifier = Modifier)
 
 @Composable
 private fun FreezeCard() {
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val context = LocalContext.current
     val available = PrayerManager.getAvailableFreezes(context)
     val earned = PrayerManager.getFreezesEarned(context)
     val untilNext = PrayerManager.getDaysUntilNextFreeze(context)
@@ -158,17 +154,30 @@ private fun FreezeCard() {
         else -> "Earn one every 7 completed days — $untilNext to go."
     }
 
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = Gold.copy(alpha = 0.16f)
-    ) {
+    Surface(shape = RoundedCornerShape(18.dp), color = Gold.copy(alpha = 0.16f)) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Surface(shape = CircleShape, color = Gold, modifier = Modifier.size(38.dp)) {
                 Box(contentAlignment = Alignment.Center) {
-                    Text("❄", fontSize = 18.sp, color = Navy)
+                    // Drawn snowflake: three crossing strokes, no icon dependency.
+                    Canvas(modifier = Modifier.size(18.dp)) {
+                        val c = Offset(size.width / 2f, size.height / 2f)
+                        val radius = size.minDimension / 2f
+                        repeat(3) { index ->
+                            val angle = Math.toRadians((index * 60).toDouble())
+                            val dx = (kotlin.math.cos(angle) * radius).toFloat()
+                            val dy = (kotlin.math.sin(angle) * radius).toFloat()
+                            drawLine(
+                                color = Navy,
+                                start = Offset(c.x - dx, c.y - dy),
+                                end = Offset(c.x + dx, c.y + dy),
+                                strokeWidth = 1.8f,
+                                cap = StrokeCap.Round
+                            )
+                        }
+                    }
                 }
             }
             Spacer(Modifier.width(12.dp))
@@ -184,10 +193,9 @@ private fun FreezeCard() {
             Spacer(Modifier.width(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 repeat(PrayerManager.MAX_FREEZES) { index ->
-                    val filled = index < available
                     Box(
                         modifier = Modifier.size(12.dp).clip(CircleShape).background(
-                            if (filled) Gold else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.22f)
+                            if (index < available) Gold else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.22f)
                         )
                     )
                 }
@@ -198,8 +206,8 @@ private fun FreezeCard() {
 
 @Composable
 private fun StreakCalendar() {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val monthOffset = androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    val context = LocalContext.current
+    val monthOffset = remember { androidx.compose.runtime.mutableIntStateOf(0) }
     val month = remember(monthOffset.intValue) {
         Calendar.getInstance().apply {
             set(Calendar.DAY_OF_MONTH, 1)
@@ -341,54 +349,35 @@ private fun LegendDot(color: Color, label: String) {
 }
 
 @Composable
-private fun PublishSection() {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    var url by remember { mutableStateOf(StreakApi.publicUrl(context)) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
+private fun LeagueNameCard() {
+    val context = LocalContext.current
+    val handle = remember { StreakApi.handle(context) }
 
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
     ) {
         Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        if (url == null) "Publish your streak" else "Published",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        url ?: "Creates a public link. Only your name, streak and today's five beads are sent.",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Spacer(Modifier.width(10.dp))
-                Button(
-                    onClick = {
-                        busy = true
-                        error = null
-                        scope.launch {
-                            val result = withContext(Dispatchers.IO) { runCatching { StreakApi.publish(context) } }
-                            busy = false
-                            result
-                                .onSuccess { url = it }
-                                .onFailure { error = it.message ?: "Could not publish" }
-                        }
-                    },
-                    enabled = !busy
-                ) {
-                    Text(if (busy) "…" else if (url == null) "Publish" else "Update")
-                }
-            }
-            error?.let {
-                Spacer(Modifier.height(8.dp))
-                Text(it, fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
-            }
+            Text(
+                "Your league name",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "@$handle",
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
+                color = Gold
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Made on this device. Your streak updates in the background under this name — " +
+                    "nothing else about you is shared.",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

@@ -34,7 +34,7 @@
     <string name="location_permission_needed">Location permission needed to auto-fill prayer times.</string>
     <string name="location_success">Prayer times estimated for your location. Double check them against a source you trust.</string>
     <string name="due_now">due now</string>
-    <string name="all_caught_up_emoji">All caught up 🎉</string>
+    <string name="all_caught_up_emoji">All caught up</string>
     <string name="all_caught_up_sub">Every prayer marked for today</string>
     <string name="next_prayer_in_format">%1$s is in %2$s</string>
     <string name="next_prayer_due_format">%1$s is due now</string>

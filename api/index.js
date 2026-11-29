@@ -1,18 +1,21 @@
 /**
  * Prayer Shield streak API.
  *
- * Public read, key-protected write. A device generates a handle and a secret;
- * only the secret's SHA-256 ever reaches this Worker, and only a snapshot of the
- * streak is stored — never prayer times, location or anything else.
+ * Public read, key-protected write. A device generates a random handle and a
+ * secret; only the secret's SHA-256 ever reaches this Worker, and only a
+ * snapshot of the streak is stored — never prayer times, location or a real name.
  *
  *   GET  /v1/streaks/:handle   public JSON, or an HTML card when a browser asks
  *   POST /v1/streaks/:handle   publish a snapshot, header x-streak-key: <secret>
+ *   GET  /v1/leaderboard       this week's race, top 20
  */
 
 const HANDLE_RE = /^[a-z0-9-]{3,24}$/;
-const MAX_NAME = 40;
+const MAX_NAME = 24;
 const MIN_PUBLISH_GAP_MS = 15_000;
 const MAX_VALUE = 100_000;
+const WINDOW_DAYS = 7;
+const LEADERBOARD_SIZE = 20;
 
 const SCHEMA = `CREATE TABLE IF NOT EXISTS streaks (
   handle TEXT PRIMARY KEY,
@@ -21,6 +24,7 @@ const SCHEMA = `CREATE TABLE IF NOT EXISTS streaks (
   streak INTEGER NOT NULL DEFAULT 0,
   best INTEGER NOT NULL DEFAULT 0,
   days INTEGER NOT NULL DEFAULT 0,
+  week INTEGER NOT NULL DEFAULT 0,
   beads TEXT NOT NULL DEFAULT '00000',
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
@@ -31,6 +35,12 @@ let schemaReady = false;
 async function ensureSchema(env) {
   if (schemaReady) return;
   await env.DB.prepare(SCHEMA).run();
+  // Older deployments created the table without the weekly column.
+  try {
+    await env.DB.prepare("ALTER TABLE streaks ADD COLUMN week INTEGER NOT NULL DEFAULT 0").run();
+  } catch {
+    /* column already exists */
+  }
   schemaReady = true;
 }
 
@@ -43,18 +53,24 @@ export default {
     }
     if (url.pathname === "/") return html(landingPage());
 
-    const match = url.pathname.match(/^\/v1\/streaks\/([^/]+)$/);
-    if (!match) return json({ error: "not_found" }, 404);
-
-    const handle = decodeURIComponent(match[1]);
-    if (!HANDLE_RE.test(handle)) return json({ error: "invalid_handle" }, 400);
-
     try {
       await ensureSchema(env);
+
+      if (url.pathname === "/v1/leaderboard") {
+        if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
+        return await leaderboard(env, request);
+      }
+
+      const match = url.pathname.match(/^\/v1\/streaks\/([^/]+)$/);
+      if (!match) return json({ error: "not_found" }, 404);
+
+      const handle = decodeURIComponent(match[1]);
+      if (!HANDLE_RE.test(handle)) return json({ error: "invalid_handle" }, 400);
+
       if (request.method === "GET") return await readStreak(env, handle, request);
       if (request.method === "POST") return await publishStreak(request, env, handle);
       return json({ error: "method_not_allowed" }, 405);
-    } catch (error) {
+    } catch {
       return json({ error: "server_error" }, 500);
     }
   },
@@ -62,7 +78,7 @@ export default {
 
 async function readStreak(env, handle, request) {
   const row = await env.DB.prepare(
-    "SELECT handle, name, streak, best, days, beads, updated_at FROM streaks WHERE handle = ?"
+    "SELECT handle, name, streak, best, days, week, beads, updated_at FROM streaks WHERE handle = ?"
   )
     .bind(handle)
     .first();
@@ -73,6 +89,27 @@ async function readStreak(env, handle, request) {
 
   const view = toView(row);
   return wantsHtml(request) ? html(streakPage(view)) : json(view);
+}
+
+async function leaderboard(env, request) {
+  const { results } = await env.DB.prepare(
+    `SELECT handle, name, streak, week, days FROM streaks
+     ORDER BY week DESC, streak DESC, updated_at DESC
+     LIMIT ?`
+  )
+    .bind(LEADERBOARD_SIZE)
+    .all();
+
+  const rows = (results || []).map((row, index) => ({
+    rank: index + 1,
+    handle: row.handle,
+    name: row.name || row.handle,
+    streak: row.streak,
+    week: row.week,
+  }));
+
+  const payload = { week: currentWeekKey(), entries: rows };
+  return wantsHtml(request) ? html(leaderboardPage(payload)) : json(payload);
 }
 
 async function publishStreak(request, env, handle) {
@@ -89,8 +126,9 @@ async function publishStreak(request, env, handle) {
   const streak = clampInt(body.streak);
   const best = Math.max(clampInt(body.best), streak);
   const days = Math.max(clampInt(body.days), streak);
+  const week = Math.min(WINDOW_DAYS, clampInt(body.week));
   const beads = String(body.beads ?? "").replace(/[^01]/g, "").slice(0, 5).padEnd(5, "0");
-  const name = cleanName(body.name);
+  const name = cleanName(body.name) || handle;
 
   const hash = await sha256hex(key);
   const now = Date.now();
@@ -106,22 +144,19 @@ async function publishStreak(request, env, handle) {
       return json({ error: "too_fast", retry_after_ms: MIN_PUBLISH_GAP_MS - elapsed }, 429);
     }
     await env.DB.prepare(
-      "UPDATE streaks SET name = ?, streak = ?, best = ?, days = ?, beads = ?, updated_at = ? WHERE handle = ?"
+      "UPDATE streaks SET name = ?, streak = ?, best = ?, days = ?, week = ?, beads = ?, updated_at = ? WHERE handle = ?"
     )
-      .bind(name, streak, best, days, beads, now, handle)
+      .bind(name, streak, best, days, week, beads, now, handle)
       .run();
   } else {
     await env.DB.prepare(
-      "INSERT INTO streaks (handle, key_hash, name, streak, best, days, beads, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+      "INSERT INTO streaks (handle, key_hash, name, streak, best, days, week, beads, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
     )
-      .bind(handle, hash, name, streak, best, days, beads, now, now)
+      .bind(handle, hash, name, streak, best, days, week, beads, now, now)
       .run();
   }
 
-  return json(
-    toView({ handle, name, streak, best, days, beads, updated_at: now }),
-    200
-  );
+  return json(toView({ handle, name, streak, best, days, week, beads, updated_at: now }), 200);
 }
 
 function toView(row) {
@@ -131,6 +166,7 @@ function toView(row) {
     streak: row.streak,
     best: row.best,
     days: row.days,
+    week: row.week ?? 0,
     beads: row.beads,
     updated_at: new Date(row.updated_at).toISOString(),
   };
@@ -147,6 +183,13 @@ function cleanName(value) {
     .replace(/[^\p{L}\p{N} ._'-]/gu, "")
     .trim()
     .slice(0, MAX_NAME);
+}
+
+function currentWeekKey() {
+  const now = new Date();
+  const monday = new Date(now);
+  monday.setUTCDate(now.getUTCDate() - ((now.getUTCDay() + 6) % 7));
+  return monday.toISOString().slice(0, 10);
 }
 
 async function sha256hex(text) {
@@ -196,20 +239,25 @@ const STYLES = `
     color: #f8f6f1; padding: 24px;
   }
   .card {
-    width: 100%; max-width: 380px; border-radius: 28px; padding: 28px;
+    width: 100%; max-width: 420px; border-radius: 28px; padding: 26px;
     background: rgba(248, 246, 241, 0.06);
     border: 1px solid rgba(227, 200, 143, 0.22);
     text-align: center; backdrop-filter: blur(6px);
   }
   .eyebrow { letter-spacing: .18em; font-size: 11px; color: #e3c88f; text-transform: uppercase; }
-  h1 { font-size: 26px; margin: 14px 0 4px; font-weight: 700; }
-  .number { font-size: 96px; line-height: 1; font-weight: 800; margin: 10px 0 0; }
-  .label { color: #9aa7c0; font-size: 13px; letter-spacing: .14em; text-transform: uppercase; }
-  .beads { display: flex; justify-content: center; gap: 12px; margin: 26px 0 6px; }
-  .bead { width: 20px; height: 20px; border-radius: 50%; border: 2px solid #e3c88f; }
+  h1 { font-size: 24px; margin: 12px 0 2px; font-weight: 700; }
+  .number { font-size: 88px; line-height: 1; font-weight: 800; margin: 8px 0 0; }
+  .label { color: #9aa7c0; font-size: 12px; letter-spacing: .14em; text-transform: uppercase; }
+  .beads { display: flex; justify-content: center; gap: 12px; margin: 24px 0 4px; }
+  .bead { width: 18px; height: 18px; border-radius: 50%; border: 2px solid #e3c88f; }
   .bead.on { background: #8fa596; border-color: #8fa596; }
-  .meta { color: #9aa7c0; font-size: 12px; margin-top: 18px; }
-  .empty { color: #9aa7c0; font-size: 14px; margin-top: 18px; }
+  .meta { color: #9aa7c0; font-size: 12px; margin-top: 14px; }
+  .empty { color: #9aa7c0; font-size: 14px; margin-top: 16px; }
+  ol { list-style: none; margin: 16px 0 0; padding: 0; }
+  li { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid rgba(248,246,241,.07); font-size: 14px; }
+  li .rank { width: 26px; color: #e3c88f; font-weight: 700; }
+  li .who { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  li .pts { color: #8fa596; font-weight: 700; }
 `;
 
 function streakPage(view) {
@@ -227,10 +275,32 @@ function streakPage(view) {
   <div class="eyebrow">Prayer Shield</div>
   <h1>${escapeHtml(view.name || view.handle)}</h1>
   <div class="number">${view.streak}</div>
-  <div class="label">${view.streak === 1 ? "day streak" : "day streak"}</div>
+  <div class="label">day streak</div>
   <div class="beads">${beads}</div>
   <div class="meta">Best ${view.best} · ${view.days} days kept</div>
   <div class="meta">Updated ${escapeHtml(new Date(view.updated_at).toUTCString())}</div>
+</main></body></html>`;
+}
+
+function leaderboardPage(payload) {
+  const rows = payload.entries
+    .map(
+      (entry) =>
+        `<li><span class="rank">${entry.rank}</span><span class="who">${escapeHtml(
+          entry.name
+        )}</span><span class="pts">${entry.week}/7</span></li>`
+    )
+    .join("");
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>This week's race — Prayer Shield</title>
+<style>${STYLES}</style></head>
+<body><main class="card">
+  <div class="eyebrow">Weekly trophy race</div>
+  <h1>Week of ${escapeHtml(payload.week)}</h1>
+  <ol>${rows || `<p class="empty">Nobody has raced yet this week.</p>`}</ol>
 </main></body></html>`;
 }
 
@@ -258,7 +328,7 @@ function landingPage() {
 <body><main class="card">
   <div class="eyebrow">Prayer Shield</div>
   <h1>Streak API</h1>
-  <p class="empty">Streaks are published from the app. Each handle is claimed by a key
-  that only the phone holds, and only the streak snapshot is stored.</p>
+  <p class="empty">Streaks are published from the app under a random handle.
+  Each handle is claimed by a key only the phone holds.</p>
 </main></body></html>`;
 }
