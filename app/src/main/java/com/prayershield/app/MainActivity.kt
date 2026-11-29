@@ -71,7 +71,10 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        
+
+        // Nothing blocks while the accessibility service is off; say so once a day.
+        BlockerSetupNotifier.check(this)
+
         if (PrayerManager.getUiStyle(this) == "SleepShield") {
             showComposeUI()
         } else {

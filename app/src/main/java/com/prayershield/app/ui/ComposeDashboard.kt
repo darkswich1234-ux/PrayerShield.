@@ -941,7 +941,7 @@ fun ProtectTab(
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                "Safe Times apply only on the days selected here — a school or work week by default.",
+                "Safe Times apply only on the days selected here. Every day is on by default; turn off the ones that aren't school or work.",
                 fontSize = 11.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

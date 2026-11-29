@@ -44,7 +44,7 @@
             android:name=".ui.PrayToUnlockActivity"
             android:exported="false"
             android:excludeFromRecents="true"
-            android:launchMode="singleTop"
+            android:launchMode="singleTask"
             android:theme="@style/Theme.JustPray" />
 
         <service

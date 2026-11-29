@@ -23,6 +23,8 @@ object PrayerManager {
     private const val PREFS = "prayer_shield_prefs"
     const val REMINDER_CHANNEL = "prayer_reminders"
     const val SILENT_REMINDER_CHANNEL = "prayer_reminders_silent"
+    const val SETUP_CHANNEL = "blocking_setup"
+    private const val BLOCKER_PROMPT_DATE = "blocker_prompt_date"
     val PRAYERS = listOf("Fajr", "Dhuhr", "Asr", "Maghrib", "Isha")
 
     // Default times in "minutes since midnight"
@@ -321,6 +323,35 @@ object PrayerManager {
         }
     }
 
+    /**
+     * Blocking only happens through the accessibility service, and Android
+     * leaves it off after some app updates or a restore, so the app asks
+     * people to switch it back on rather than failing silently.
+     */
+    fun isBlockerServiceEnabled(context: Context): Boolean {
+        val manager = context.getSystemService(Context.ACCESSIBILITY_SERVICE)
+            as? android.view.accessibility.AccessibilityManager ?: return false
+        val services = manager.getEnabledAccessibilityServiceList(
+            android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK
+        )
+        return services.any { info ->
+            val service = info.resolveInfo?.serviceInfo ?: return@any false
+            service.packageName == context.packageName &&
+                service.name == BlockerAccessibilityService::class.java.name
+        }
+    }
+
+    /** At most one prompt a day, and only when there is something to block. */
+    fun shouldPromptBlockerSetup(context: Context): Boolean {
+        if (getBlockedApps(context).isEmpty()) return false
+        if (isBlockerServiceEnabled(context)) return false
+        return prefs(context).getString(BLOCKER_PROMPT_DATE, null) != todayKey()
+    }
+
+    fun markBlockerPrompted(context: Context) {
+        prefs(context).edit { putString(BLOCKER_PROMPT_DATE, todayKey()) }
+    }
+
     fun isAppBlockedNow(context: Context, packageName: String): Boolean {
         if (packageName in ALWAYS_ALLOWED) return false
         if (packageName !in getBlockedApps(context)) return false
@@ -452,16 +483,9 @@ object PrayerManager {
         prefs(context).edit { putInt(SAFE_END_MINUTES, minutes) }
     }
 
-    /** Calendar.MONDAY..SUNDAY (1..7) values. Safe Times only apply on these days. */
+    /** Calendar.SUNDAY..SATURDAY (1..7) values. Safe Times only apply on these days. */
     fun getSafeDays(context: Context): Set<Int> {
-        val stored = prefs(context).getString(SAFE_DAYS, null)
-            ?: return setOf(
-                java.util.Calendar.MONDAY,
-                java.util.Calendar.TUESDAY,
-                java.util.Calendar.WEDNESDAY,
-                java.util.Calendar.THURSDAY,
-                java.util.Calendar.FRIDAY
-            )
+        val stored = prefs(context).getString(SAFE_DAYS, null) ?: return (1..7).toSet()
         return stored.split(',').mapNotNull { it.trim().toIntOrNull() }.toSet()
     }
 

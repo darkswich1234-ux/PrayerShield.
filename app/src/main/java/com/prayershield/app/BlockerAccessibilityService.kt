@@ -9,6 +9,9 @@ class BlockerAccessibilityService : AccessibilityService() {
 
     private var lastToastPackage: String? = null
     private var lastToastTime: Long = 0
+    private var lastBlockPackage: String? = null
+    private var lastBlockTime: Long = 0
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val packageName = event?.packageName?.toString() ?: return
@@ -40,11 +43,22 @@ class BlockerAccessibilityService : AccessibilityService() {
 
     /** Only apps the user put on their own block list get the full unlock screen. */
     private fun blockUserApp(packageName: String) {
+        // One window change per launch would be enough; a blocked app can emit
+        // several in a row, and reloading the screen for each one fights itself.
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (packageName == lastBlockPackage && now - lastBlockTime < 3000) return
+        lastBlockPackage = packageName
+        lastBlockTime = now
+
         performGlobalAction(GLOBAL_ACTION_HOME)
-        val shown = runCatching {
-            startActivity(PrayToUnlockActivity.intentFor(this, packageName))
-        }.isSuccess
-        if (!shown) blockWithToast(packageName)
+        // Going home first and showing the screen a moment later keeps the home
+        // action from pulling the screen straight back down.
+        mainHandler.postDelayed({
+            val shown = runCatching {
+                startActivity(PrayToUnlockActivity.intentFor(this, packageName))
+            }.isSuccess
+            if (!shown) blockWithToast(packageName)
+        }, 250)
     }
 
     /** Uninstall dialogs and Settings keep the old toast; they are not the user's own apps. */
