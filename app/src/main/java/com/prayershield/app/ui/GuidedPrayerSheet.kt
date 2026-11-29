@@ -57,8 +57,13 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
 import com.prayershield.app.CoachFrame
 import com.prayershield.app.CoachResult
+import com.prayershield.app.PrayerManager
 import com.prayershield.app.CoachStep
 import com.prayershield.app.StreakApi
 import kotlinx.coroutines.delay
@@ -97,11 +102,13 @@ private val SEQUENCE: List<Posture> = rakAh(1) + rakAh(2) + Posture("salam", "Sa
 fun GuidedPrayerSheet(
     prayer: String? = null,
     onCompleted: (() -> Unit)? = null,
+    onMarkWithoutSession: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var completedSent by remember { mutableStateOf(false) }
+    val sendStills = remember { PrayerManager.sendStillsToAi(context) }
 
     var cameraRunning by remember { mutableStateOf(false) }
     var manualStarted by remember { mutableStateOf(false) }
@@ -135,7 +142,8 @@ fun GuidedPrayerSheet(
     fun send(session: List<CoachStep>, frames: List<CoachFrame> = emptyList()) {
         if (session.isEmpty()) return
         lastSession = session
-        lastFrames = frames
+        // With stills turned off nothing but numbers leaves the phone.
+        lastFrames = if (sendStills) frames else emptyList()
         cameraRunning = false
         manualStarted = false
         // The prayer counts as done once a session has been timed, whatever the server says.
@@ -201,6 +209,7 @@ fun GuidedPrayerSheet(
                     )
 
                     cameraRunning -> CameraRunning(
+                        sendStills = sendStills,
                         onFinish = { steps, frames -> send(steps, frames) },
                         onStop = { cameraRunning = false }
                     )
@@ -216,11 +225,16 @@ fun GuidedPrayerSheet(
                     else -> Intro(
                         cameraAllowed = cameraAllowed,
                         note = permissionNote,
+                        sendStills = sendStills,
+                        prayer = prayer,
                         onCamera = {
                             if (cameraAllowed) cameraRunning = true
                             else permissionLauncher.launch(Manifest.permission.CAMERA)
                         },
-                        onManual = { manualStarted = true }
+                        onManual = { manualStarted = true },
+                        onMarkDirectly = onMarkWithoutSession?.let { mark ->
+                            { mark(); onDismiss() }
+                        }
                     )
                 }
 
@@ -240,8 +254,11 @@ fun GuidedPrayerSheet(
 private fun Intro(
     cameraAllowed: Boolean,
     note: String?,
+    sendStills: Boolean,
+    prayer: String?,
     onCamera: () -> Unit,
-    onManual: () -> Unit
+    onManual: () -> Unit,
+    onMarkDirectly: (() -> Unit)?
 ) {
     Column {
         Text(
@@ -252,8 +269,13 @@ private fun Intro(
         )
         Spacer(Modifier.height(10.dp))
         Text(
-            "When you finish, a few still frames plus the timings go to an AI so it can see how " +
-                "you hold each position and write the tips. Nothing is stored.",
+            if (sendStills) {
+                "When you finish, a few still frames plus the timings go to an AI so it can see " +
+                    "how you hold each position and write the tips. Nothing is stored."
+            } else {
+                "Stills are off in Settings, so only the timings go to the AI and the tips come " +
+                    "from those. No image leaves this phone."
+            },
             fontSize = 12.sp,
             color = Gold
         )
@@ -281,11 +303,22 @@ private fun Intro(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
+
+        if (onMarkDirectly != null) {
+            TextButton(onClick = onMarkDirectly, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    "Mark ${prayer ?: "it"} done without timing",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+                )
+            }
+        }
     }
 }
 
 @Composable
 private fun CameraRunning(
+    sendStills: Boolean,
     onFinish: (List<CoachStep>, List<CoachFrame>) -> Unit,
     onStop: () -> Unit
 ) {
@@ -306,7 +339,14 @@ private fun CameraRunning(
         }
     }
 
+    val landscape = remember { PrayerManager.isLandscapePrayerEnabled(context) }
+    val activity = remember { context.findActivity() }
+
     DisposableEffect(lifecycleOwner) {
+        val previousOrientation = activity?.requestedOrientation
+        if (landscape) {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
         val executor = Executors.newSingleThreadExecutor()
         val analyzer = PrayerPoseAnalyzer(
             onPose = { posture, confidence ->
@@ -334,10 +374,16 @@ private fun CameraRunning(
             controller.unbind()
             executor.shutdown()
             analyzer.close()
+            if (landscape) {
+                activity?.requestedOrientation =
+                    previousOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
         }
     }
 
-    LaunchedEffect(Unit) {
+    // The clock only runs from the first confirmed posture, i.e. once prayer actually starts.
+    LaunchedEffect(steps) {
+        if (steps == 0) return@LaunchedEffect
         while (true) {
             delay(1_000)
             seconds += 1
@@ -399,13 +445,22 @@ private fun CameraRunning(
         Spacer(Modifier.height(10.dp))
         Text(
             if (shown == null) {
-                "Step back until your head and feet are both in frame."
+                "Step back until your head and feet are both in frame. The timer starts with " +
+                    "your first posture."
             } else {
                 "Hold each position; the timer moves on when your posture changes."
             },
             fontSize = 12.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+        if (!sendStills) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Stills are off in Settings — the tips will use timings only.",
+                fontSize = 11.sp,
+                color = Gold
+            )
+        }
 
         Spacer(Modifier.height(14.dp))
         Button(
@@ -643,6 +698,15 @@ private class PoseTracker {
 
 /** Two stills: enough to judge posture, and within the vision model's token budget. */
 private const val MAX_FRAMES = 2
+
+private fun Context.findActivity(): Activity? {
+    var current: Context? = this
+    while (current is ContextWrapper) {
+        if (current is Activity) return current
+        current = current.baseContext
+    }
+    return current as? Activity
+}
 
 private fun clock(seconds: Int): String {
     val minutes = seconds / 60

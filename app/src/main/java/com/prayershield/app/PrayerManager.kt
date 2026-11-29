@@ -361,6 +361,27 @@ object PrayerManager {
         prefs(context).edit { putBoolean("guided_mark_required", required) }
     }
 
+    /**
+     * Whether stills from the camera may be uploaded with a coaching request.
+     * Off means tips are written from timings alone and no image leaves the phone.
+     */
+    fun sendStillsToAi(context: Context): Boolean {
+        return prefs(context).getBoolean("coach_send_stills", true)
+    }
+
+    fun setSendStillsToAi(context: Context, enabled: Boolean) {
+        prefs(context).edit { putBoolean("coach_send_stills", enabled) }
+    }
+
+    /** Turns the guided prayer camera screen sideways while it is open. */
+    fun isLandscapePrayerEnabled(context: Context): Boolean {
+        return prefs(context).getBoolean("guided_landscape", false)
+    }
+
+    fun setLandscapePrayerEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit { putBoolean("guided_landscape", enabled) }
+    }
+
     /** Shown once, before the first guided prayer can send anything to the AI. */
     fun hasSeenAiDisclosure(context: Context): Boolean {
         return prefs(context).getBoolean("ai_disclosure_seen", false)

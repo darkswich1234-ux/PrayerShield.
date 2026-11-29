@@ -319,13 +319,15 @@ fun PrayersTab(onRequestLocation: () -> Unit) {
     }
 
     guidedPrayerFor?.let { prayer ->
+        val markDone = {
+            PrayerManager.markPrayed(context, prayer)
+            refreshAfterMark()
+            Toast.makeText(context, "$prayer marked as prayed!", Toast.LENGTH_SHORT).show()
+        }
         GuidedPrayerSheet(
             prayer = prayer,
-            onCompleted = {
-                PrayerManager.markPrayed(context, prayer)
-                refreshAfterMark()
-                Toast.makeText(context, "$prayer marked as prayed!", Toast.LENGTH_SHORT).show()
-            },
+            onCompleted = markDone,
+            onMarkWithoutSession = markDone,
             onDismiss = { guidedPrayerFor = null }
         )
     }
@@ -770,6 +772,8 @@ fun ProtectTab(
     var userName by remember { mutableStateOf(PrayerManager.getUserName(context)) }
     var dynamicSky by remember { mutableStateOf(PrayerManager.isDynamicStreakBackgroundEnabled(context)) }
     var guidedRequired by remember { mutableStateOf(PrayerManager.isGuidedMarkRequired(context)) }
+    var sendStills by remember { mutableStateOf(PrayerManager.sendStillsToAi(context)) }
+    var landscapePrayer by remember { mutableStateOf(PrayerManager.isLandscapePrayerEnabled(context)) }
     
     val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
     val adminComp = ComponentName(context, PrayerShieldDeviceAdminReceiver::class.java)
@@ -803,6 +807,24 @@ fun ProtectTab(
             ) {
                 guidedRequired = it
                 PrayerManager.setGuidedMarkRequired(context, it)
+            }
+            Spacer(Modifier.height(16.dp))
+            ToggleRow(
+                "Send Stills to AI",
+                "Attach two frames of your posture to the request. Off keeps every image on the phone.",
+                sendStills
+            ) {
+                sendStills = it
+                PrayerManager.setSendStillsToAi(context, it)
+            }
+            Spacer(Modifier.height(16.dp))
+            ToggleRow(
+                "Landscape Camera",
+                "Turn the guided prayer camera sideways for a wider view.",
+                landscapePrayer
+            ) {
+                landscapePrayer = it
+                PrayerManager.setLandscapePrayerEnabled(context, it)
             }
             Spacer(Modifier.height(16.dp))
             Button(

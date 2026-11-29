@@ -31,6 +31,7 @@
         android:supportsRtl="true">
 
         <activity
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize"
             android:name=".MainActivity"
             android:exported="true">
             <intent-filter>
