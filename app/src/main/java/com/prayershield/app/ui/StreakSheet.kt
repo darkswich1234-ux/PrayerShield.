@@ -75,13 +75,13 @@ fun StreakSheet(onDismiss: () -> Unit) {
                 Spacer(Modifier.height(16.dp))
                 StreakNumbers()
                 Spacer(Modifier.height(16.dp))
+                LeagueNameCard()
+                Spacer(Modifier.height(16.dp))
                 FreezeCard()
                 Spacer(Modifier.height(20.dp))
                 StreakCalendar()
                 Spacer(Modifier.height(14.dp))
                 CalendarLegend()
-                Spacer(Modifier.height(18.dp))
-                LeagueNameCard()
             }
         }
     }
@@ -161,21 +161,36 @@ private fun FreezeCard() {
         ) {
             Surface(shape = CircleShape, color = Gold, modifier = Modifier.size(38.dp)) {
                 Box(contentAlignment = Alignment.Center) {
-                    // Drawn snowflake: three crossing strokes, no icon dependency.
-                    Canvas(modifier = Modifier.size(18.dp)) {
+                    // Frost: six arms, each with two small branches.
+                    Canvas(modifier = Modifier.size(20.dp)) {
                         val c = Offset(size.width / 2f, size.height / 2f)
                         val radius = size.minDimension / 2f
-                        repeat(3) { index ->
+                        val stroke = 1.5.dp.toPx()
+                        repeat(6) { index ->
                             val angle = Math.toRadians((index * 60).toDouble())
-                            val dx = (kotlin.math.cos(angle) * radius).toFloat()
-                            val dy = (kotlin.math.sin(angle) * radius).toFloat()
+                            val cosA = kotlin.math.cos(angle).toFloat()
+                            val sinA = kotlin.math.sin(angle).toFloat()
                             drawLine(
                                 color = Navy,
-                                start = Offset(c.x - dx, c.y - dy),
-                                end = Offset(c.x + dx, c.y + dy),
-                                strokeWidth = 1.8f,
+                                start = c,
+                                end = Offset(c.x + cosA * radius, c.y + sinA * radius),
+                                strokeWidth = stroke,
                                 cap = StrokeCap.Round
                             )
+                            val branchRoot = Offset(c.x + cosA * radius * 0.6f, c.y + sinA * radius * 0.6f)
+                            listOf(-40.0, 40.0).forEach { offsetDegrees ->
+                                val branchAngle = Math.toRadians(index * 60.0 + offsetDegrees)
+                                drawLine(
+                                    color = Navy,
+                                    start = branchRoot,
+                                    end = Offset(
+                                        branchRoot.x + kotlin.math.cos(branchAngle).toFloat() * radius * 0.34f,
+                                        branchRoot.y + kotlin.math.sin(branchAngle).toFloat() * radius * 0.34f
+                                    ),
+                                    strokeWidth = stroke,
+                                    cap = StrokeCap.Round
+                                )
+                            }
                         }
                     }
                 }

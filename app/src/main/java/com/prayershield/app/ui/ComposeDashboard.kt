@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -104,7 +105,12 @@ fun MainContent(
                 NavigationBarItem(
                     selected = currentTab == DashboardTab.LEAGUE,
                     onClick = { currentTab = DashboardTab.LEAGUE },
-                    icon = { Icon(Icons.Filled.Star, contentDescription = "League") },
+                    icon = {
+                        Icon(
+                            painter = painterResource(com.prayershield.app.R.drawable.ic_trophy),
+                            contentDescription = "League"
+                        )
+                    },
                     label = { Text("League") },
                     colors = navColors
                 )
