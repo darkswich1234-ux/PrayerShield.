@@ -181,16 +181,11 @@ object PrayerManager {
             return !isPrayedOnDate(context, prayer, yesterdayKey())
         }
 
-        // Normal check for TODAY
+        // From the prayer's time onward it stays markable for the rest of the
+        // day, so a prayer marked late still counts. Marking before the time
+        // has arrived is never allowed.
         if (isPrayedOnDate(context, prayer, todayKey())) return false
-        
-        return if (prayer == "Fajr") {
-            val dhuhrStart = getPrayerTimeMinutes(context, "Dhuhr")
-            val dhuhrEnd = dhuhrStart + GRACE_MINUTES
-            isTimeInRange(nowMinutes, prayerStart, dhuhrEnd)
-        } else {
-            isTimeInRange(nowMinutes, prayerStart, prayerStart + GRACE_MINUTES)
-        }
+        return nowMinutes >= prayerStart
     }
 
     private fun currentMinutes(): Int {
@@ -225,7 +220,6 @@ object PrayerManager {
         prefs(context).edit { putBoolean("seen_tip_dialog", true) }
     }
 
-    private const val SLEEP_SHIELD_SYNC_ENABLED = "sleep_shield_sync_enabled"
     private const val AUTO_LOCATION_ENABLED = "auto_location_enabled"
     private const val UI_STYLE = "ui_style"
     private const val AMOLED_BLACK = "amoled_black"
@@ -233,17 +227,6 @@ object PrayerManager {
     private const val SAFE_TIMES_ENABLED = "safe_times_enabled"
     private const val SAFE_START_MINUTES = "safe_start_minutes"
     private const val SAFE_END_MINUTES = "safe_end_minutes"
-
-    fun isSleepShieldSyncEnabled(context: Context): Boolean {
-        return prefs(context).getBoolean(SLEEP_SHIELD_SYNC_ENABLED, false)
-    }
-
-    fun setSleepShieldSyncEnabled(context: Context, enabled: Boolean) {
-        prefs(context).edit { putBoolean(SLEEP_SHIELD_SYNC_ENABLED, enabled) }
-        if (enabled) {
-            notifyPrayerTimesChanged(context)
-        }
-    }
 
     fun isAutoLocationEnabled(context: Context): Boolean {
         return prefs(context).getBoolean(AUTO_LOCATION_ENABLED, false)

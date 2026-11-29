@@ -717,7 +717,6 @@ fun AppsTab() {
 @Composable
 fun ProtectTab(onSwitchToClassic: () -> Unit, isAmoled: Boolean, onAmoledToggle: (Boolean) -> Unit) {
     val context = LocalContext.current
-    var isSleepSync by remember { mutableStateOf(PrayerManager.isSleepShieldSyncEnabled(context)) }
     var isProtectSettings by remember { mutableStateOf(PrayerManager.isProtectSettingsEnabled(context)) }
     var isAutoLocation by remember { mutableStateOf(PrayerManager.isAutoLocationEnabled(context)) }
     var isSafeTimes by remember { mutableStateOf(PrayerManager.isSafeTimesEnabled(context)) }
@@ -817,11 +816,6 @@ fun ProtectTab(onSwitchToClassic: () -> Unit, isAmoled: Boolean, onAmoledToggle:
         Spacer(Modifier.height(12.dp))
 
         SettingsCard {
-            ToggleRow("Sleep Shield Sync", "Let Sleep Shield read your Fajr time.", isSleepSync) {
-                isSleepSync = it
-                PrayerManager.setSleepShieldSyncEnabled(context, it)
-            }
-            Spacer(Modifier.height(16.dp))
             ToggleRow("Auto Location", "Update prayer times in the background.", isAutoLocation) {
                 isAutoLocation = it
                 PrayerManager.setAutoLocationEnabled(context, it)

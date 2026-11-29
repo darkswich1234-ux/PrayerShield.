@@ -280,12 +280,6 @@ class MainActivity : AppCompatActivity() {
             recreate()
         }
 
-        val checkboxSleepShieldSync = findViewById<CheckBox>(R.id.checkboxSleepShieldSync)
-        checkboxSleepShieldSync.isChecked = PrayerManager.isSleepShieldSyncEnabled(this)
-        checkboxSleepShieldSync.setOnCheckedChangeListener { _, checked ->
-            PrayerManager.setSleepShieldSyncEnabled(this, checked)
-        }
-
         val checkboxSafeTimes = findViewById<CheckBox>(R.id.checkboxSafeTimes)
         val btnSafeStart = findViewById<Button>(R.id.btnSafeStart)
         val btnSafeEnd = findViewById<Button>(R.id.btnSafeEnd)

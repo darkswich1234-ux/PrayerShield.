@@ -7,7 +7,7 @@
 ## ✨ Features
 
 - **Habit-Building Shield**: Automatically blocks selected apps when it's time to pray.
-- **Fajr Grace Period**: Special logic for Fajr allowing it to be marked until the end of Dhuhr, accommodating for early morning schedules.
+- **Late Marking**: A prayer can be marked from its time until midnight for that day, but never before its time has begun.
 - **Minimalistic Dashboard**: Clean, Material 3 interface with a sleek daily streak tracker.
 - **Interactive Widgets**:
   - **Status Widget**: Quick overview of your current progress.
@@ -15,7 +15,6 @@
   - **Lockscreen Support**: Mark prayers as done without even unlocking your phone.
 - **Automatic Prayer Times**: Estimates times based on your current location using modern Android Location APIs. Now supports **Automatic Background Updates** to keep your schedule accurate as you travel.
 - **Uninstall Protection**: Includes an optional device administrator mode to prevent accidental removal during focused sessions.
-- **Sleep Shield Integration**: Optional sync that allows [Sleep Shield](https://github.com/darkswich1234-ux/SleepShield) to read your Fajr time for optimized wake-up windows.
 
 ## 📱 Screenshots
 

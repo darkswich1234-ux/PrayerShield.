@@ -97,14 +97,5 @@
             </intent-filter>
         </receiver>
 
-        <!-- Prayer times are read inside the app only. This used to be exported
-             for the Sleep Shield sync checkbox, which let any installed app read
-             the Fajr time (and whether sync was on). -->
-        <provider
-            android:name=".PrayerDataProvider"
-            android:authorities="${applicationId}.prayerdata"
-            android:exported="false"
-            android:grantUriPermissions="false" />
-
     </application>
 </manifest>
