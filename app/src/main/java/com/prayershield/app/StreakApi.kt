@@ -107,6 +107,13 @@ object StreakApi {
         }
     }
 
+    /** Publishes right now and switches background publishing back on. Blocking call. */
+    suspend fun republish(context: Context): String = withContext(Dispatchers.IO) {
+        val url = publish(context)
+        setPublishingPaused(context, false)
+        url
+    }
+
     fun publish(context: Context): String {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val handle = handle(context)

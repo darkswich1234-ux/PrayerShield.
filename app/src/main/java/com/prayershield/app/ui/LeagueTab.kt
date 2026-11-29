@@ -379,10 +379,9 @@ private fun LeagueNameCard() {
                         if (paused) {
                             scope.launch {
                                 busy = true
-                                val result = runCatching { StreakApi.publish(context) }
+                                val result = runCatching { StreakApi.republish(context) }
                                 busy = false
                                 result.onSuccess {
-                                    StreakApi.setPublishingPaused(context, false)
                                     paused = false
                                     note = "Back in the leaderboard."
                                 }.onFailure { note = it.message ?: "Could not publish." }
