@@ -31,6 +31,7 @@ object StreakApi {
     private const val KEY_HANDLE = "streak_handle"
     private const val KEY_SECRET = "streak_secret"
     private const val KEY_LAST_PUBLISH = "streak_last_publish"
+    private const val KEY_PAUSED = "streak_publish_paused"
     private const val TIMEOUT_MS = 12_000
     private const val PUBLISH_GAP_MS = 10 * 60 * 1000L
     private const val ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
@@ -59,12 +60,50 @@ object StreakApi {
      */
     suspend fun autoPublish(context: Context) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (prefs.getBoolean(KEY_PAUSED, false)) return
         val now = System.currentTimeMillis()
         if (now - prefs.getLong(KEY_LAST_PUBLISH, 0L) < PUBLISH_GAP_MS) return
 
         val published = withContext(Dispatchers.IO) { runCatching { publish(context) }.isSuccess }
         if (published) {
             prefs.edit { putLong(KEY_LAST_PUBLISH, now) }
+        }
+    }
+
+    /** True once the user removed their public streak; blocks background publishing. */
+    fun isPublishingPaused(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_PAUSED, false)
+
+    fun setPublishingPaused(context: Context, paused: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit { putBoolean(KEY_PAUSED, paused) }
+    }
+
+    /**
+     * Deletes the published row using the handle's own key, then keeps publishing off.
+     * A 404 counts as success: the row is already gone, which is the requested end state.
+     */
+    suspend fun unpublish(context: Context): Boolean = withContext(Dispatchers.IO) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val handle = handle(context)
+        val secret = prefs.getString(KEY_SECRET, null) ?: newSecret().also {
+            prefs.edit { putString(KEY_SECRET, it) }
+        }
+
+        val connection = open("$BASE_URL/v1/streaks/$handle", "DELETE").apply {
+            setRequestProperty("x-streak-key", secret)
+        }
+
+        try {
+            when (val code = connection.responseCode) {
+                in 200..299, 404 -> {
+                    setPublishingPaused(context, true)
+                    true
+                }
+                403 -> throw IOException("This league name belongs to another device.")
+                else -> throw IOException("Could not remove it (server said $code).")
+            }
+        } finally {
+            connection.disconnect()
         }
     }
 

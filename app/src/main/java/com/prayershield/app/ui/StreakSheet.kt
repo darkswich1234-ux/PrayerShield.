@@ -53,9 +53,9 @@ private val Sage = Color(0xFF8FA596)
 private val Navy = Color(0xFF0E1B3D)
 
 /**
- * The streak drawer: current/best totals, streak freezes, a calendar of kept days
- * and the random league name this install publishes under. Everything is read from
- * local preferences, so opening it costs no network or background work.
+ * The streak drawer: current/best totals, streak freezes and a calendar of kept days.
+ * Everything is read from local preferences, so opening it costs no network or
+ * background work.
  */
 @Composable
 fun StreakSheet(onDismiss: () -> Unit) {
@@ -74,8 +74,6 @@ fun StreakSheet(onDismiss: () -> Unit) {
                 StreakHeader(onDismiss)
                 Spacer(Modifier.height(16.dp))
                 StreakNumbers()
-                Spacer(Modifier.height(16.dp))
-                LeagueNameCard()
                 Spacer(Modifier.height(16.dp))
                 FreezeCard()
                 Spacer(Modifier.height(20.dp))
@@ -360,39 +358,5 @@ private fun LegendDot(color: Color, label: String) {
         Box(modifier = Modifier.size(9.dp).clip(CircleShape).background(color))
         Spacer(Modifier.width(6.dp))
         Text(label, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
-@Composable
-private fun LeagueNameCard() {
-    val context = LocalContext.current
-    val handle = remember { StreakApi.handle(context) }
-
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-    ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
-            Text(
-                "Your league name",
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "@$handle",
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold,
-                color = Gold
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "Made on this device. Your streak updates in the background under this name — " +
-                    "nothing else about you is shared.",
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
     }
 }

@@ -20,18 +20,21 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,6 +52,7 @@ import com.prayershield.app.LeagueEntry
 import com.prayershield.app.PrayerManager
 import com.prayershield.app.StreakApi
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.Calendar
 
 private val Gold = Color(0xFFE3C88F)
@@ -134,8 +138,10 @@ fun LeagueTab() {
         HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
 
         Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp)) {
+            LeagueNameCard()
+            Spacer(Modifier.height(16.dp))
             Text(
-                "Days kept since Monday. You are @$myHandle.",
+                "Days kept since Monday decide the race.",
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -315,6 +321,125 @@ private fun LeagueRow(entry: LeagueEntry, isMe: Boolean) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
+    }
+}
+
+/**
+ * The random name this install races under, with the control that takes it out of
+ * the leaderboard (or puts it back). Lives here rather than in the streak drawer so
+ * the calendar stays about days.
+ */
+@Composable
+private fun LeagueNameCard() {
+    val context = LocalContext.current
+    val handle = remember { StreakApi.handle(context) }
+    val scope = rememberCoroutineScope()
+    var paused by remember { mutableStateOf(StreakApi.isPublishingPaused(context)) }
+    var confirming by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var note by remember { mutableStateOf<String?>(null) }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
+            Text(
+                "Your league name",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                "@$handle",
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
+                color = Gold
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                if (paused) {
+                    "Not in the leaderboard. Your streak still counts on this device."
+                } else {
+                    "Your streak updates here in the background under this name — " +
+                        "nothing else about you is shared."
+                },
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            note?.let {
+                Spacer(Modifier.height(6.dp))
+                Text(it, fontSize = 12.sp, color = Sage)
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        if (paused) {
+                            scope.launch {
+                                busy = true
+                                val result = runCatching { StreakApi.publish(context) }
+                                busy = false
+                                result.onSuccess {
+                                    StreakApi.setPublishingPaused(context, false)
+                                    paused = false
+                                    note = "Back in the leaderboard."
+                                }.onFailure { note = it.message ?: "Could not publish." }
+                            }
+                        } else {
+                            confirming = true
+                        }
+                    }
+                ) {
+                    Text(
+                        if (paused) "Publish again" else "Remove my public streak",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (paused) Gold else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+
+    if (confirming) {
+        AlertDialog(
+            onDismissRequest = { confirming = false },
+            title = {
+                Text("Remove your public streak?", fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Text(
+                    "Your @$handle row leaves the leaderboard and nothing else is kept. " +
+                        "Your streak keeps counting here, and publishing stays off until you turn it back on.",
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirming = false
+                        scope.launch {
+                            busy = true
+                            val result = runCatching { StreakApi.unpublish(context) }
+                            busy = false
+                            result.onSuccess {
+                                paused = true
+                                note = "Removed from the leaderboard."
+                            }.onFailure { note = it.message ?: "Could not remove it." }
+                        }
+                    }
+                ) {
+                    Text("Remove", color = Gold, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirming = false }) {
+                    Text("Keep it", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        )
     }
 }
 
