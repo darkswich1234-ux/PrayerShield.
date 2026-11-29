@@ -11,6 +11,11 @@
  */
 
 const HANDLE_RE = /^[a-z0-9-]{3,24}$/;
+const COACH_DAILY_LIMIT = 5;
+const COACH_MAX_TIPS = 3;
+const COACH_ALLOWED_MODELS = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"];
+const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
+const ADMIN_COOKIE = "ps_admin";
 const MAX_NAME = 24;
 const MIN_PUBLISH_GAP_MS = 15_000;
 const MAX_VALUE = 100_000;
@@ -35,6 +40,12 @@ let schemaReady = false;
 async function ensureSchema(env) {
   if (schemaReady) return;
   await env.DB.prepare(SCHEMA).run();
+  await env.DB.prepare(
+    "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+  ).run();
+  await env.DB.prepare(
+    "CREATE TABLE IF NOT EXISTS coach_usage (handle TEXT NOT NULL, day TEXT NOT NULL, calls INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (handle, day))"
+  ).run();
   // Older deployments created the table without the weekly column.
   try {
     await env.DB.prepare("ALTER TABLE streaks ADD COLUMN week INTEGER NOT NULL DEFAULT 0").run();
@@ -52,6 +63,25 @@ export default {
       return new Response(null, { status: 204, headers: { Allow: "GET, POST, DELETE, OPTIONS" } });
     }
     if (url.pathname === "/") return html(landingPage());
+
+    if (url.pathname === "/admin" || url.pathname.startsWith("/admin/")) {
+      try {
+        await ensureSchema(env);
+        return await adminRoutes(request, env, url);
+      } catch {
+        return html(errorPage("The admin page could not load."), 500);
+      }
+    }
+
+    if (url.pathname === "/v1/coach") {
+      if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
+      try {
+        await ensureSchema(env);
+        return await coach(request, env);
+      } catch {
+        return json({ error: "server_error" }, 500);
+      }
+    }
 
     try {
       await ensureSchema(env);
@@ -350,5 +380,339 @@ function landingPage() {
   <h1>Streak API</h1>
   <p class="empty">Streaks are published from the app under a random handle.
   Each handle is claimed by a key only the phone holds.</p>
+</main></body></html>`;
+}
+
+/* --------------------------------------------------------------- coaching */
+
+const COACH_SYSTEM_PROMPT =
+  "You coach a Muslim praying salah for focus, steadiness and pace. You only see the timing of " +
+  "posture changes, never images, and you must not claim to judge whether a prayer is valid. " +
+  "Reply with a JSON array of at most 3 strings, each under 20 words. No markdown, no commentary.";
+
+async function getSetting(env, key) {
+  const row = await env.DB.prepare("SELECT value FROM settings WHERE key = ?").bind(key).first();
+  return row ? row.value : null;
+}
+
+async function setSetting(env, key, value) {
+  await env.DB.prepare(
+    "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+  )
+    .bind(key, value)
+    .run();
+}
+
+async function deleteSetting(env, key) {
+  await env.DB.prepare("DELETE FROM settings WHERE key = ?").bind(key).run();
+}
+
+async function coach(request, env) {
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return json({ error: "invalid_json" }, 400);
+  }
+
+  const handle = String(body.handle || "");
+  if (!HANDLE_RE.test(handle)) return json({ error: "invalid_handle" }, 400);
+
+  const key = request.headers.get("x-streak-key") || "";
+  if (key.length < 20 || key.length > 128) return json({ error: "missing_key" }, 401);
+
+  const row = await env.DB.prepare("SELECT key_hash FROM streaks WHERE handle = ?").bind(handle).first();
+  if (!row) return json({ error: "unknown_handle" }, 404);
+  if (row.key_hash !== (await sha256hex(key))) return json({ error: "forbidden" }, 403);
+
+  const session = sanitizeSession(body.session);
+  if (!session) return json({ error: "invalid_session" }, 400);
+
+  // The key lives in the admin settings (or a Worker secret), never in the app.
+  const apiKey = (await getSetting(env, "groq_api_key")) || env.GROQ_API_KEY || "";
+  if (!apiKey) {
+    return json(
+      {
+        error: "not_configured",
+        message: "Coaching is not set up yet. Add a Groq key at /admin.",
+      },
+      503
+    );
+  }
+
+  const limit = clampInt(await getSetting(env, "coach_daily_limit")) || COACH_DAILY_LIMIT;
+  const day = new Date().toISOString().slice(0, 10);
+  const usage = await env.DB.prepare(
+    "SELECT calls FROM coach_usage WHERE handle = ? AND day = ?"
+  )
+    .bind(handle, day)
+    .first();
+  const used = usage ? usage.calls : 0;
+  if (used >= limit) {
+    return json({ error: "quota_exceeded", used, limit, resets: "00:00 UTC" }, 429);
+  }
+
+  const configuredModel = await getSetting(env, "coach_model");
+  const model = COACH_ALLOWED_MODELS.includes(configuredModel)
+    ? configuredModel
+    : COACH_ALLOWED_MODELS[0];
+
+  let upstream;
+  try {
+    upstream = await fetch(GROQ_URL, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        temperature: 0.4,
+        max_tokens: 240,
+        messages: [
+          { role: "system", content: COACH_SYSTEM_PROMPT },
+          { role: "user", content: describeSession(session) },
+        ],
+      }),
+    });
+  } catch {
+    return json({ error: "upstream_unreachable" }, 502);
+  }
+
+  if (!upstream.ok) return json({ error: "upstream", status: upstream.status }, 502);
+
+  const payload = await upstream.json();
+  const tips = parseTips(payload?.choices?.[0]?.message?.content);
+
+  await env.DB.prepare(
+    "INSERT INTO coach_usage (handle, day, calls) VALUES (?, ?, 1) ON CONFLICT(handle, day) DO UPDATE SET calls = calls + 1"
+  )
+    .bind(handle, day)
+    .run();
+
+  return json({ tips, quota: { used: used + 1, limit } });
+}
+
+function sanitizeSession(raw) {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 40) return null;
+  const clean = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") return null;
+    const position = String(entry.position || "").toLowerCase().trim();
+    if (!/^[a-z ]{3,24}$/.test(position)) return null;
+    const seconds = Number(entry.seconds);
+    if (!Number.isFinite(seconds) || seconds < 0 || seconds > 3600) return null;
+    const confidence = Number(entry.confidence ?? 0);
+    clean.push({
+      position,
+      seconds: Math.round(seconds),
+      confidence: Math.min(1, Math.max(0, Number.isFinite(confidence) ? confidence : 0)),
+    });
+  }
+  return clean;
+}
+
+function describeSession(session) {
+  const total = session.reduce((sum, entry) => sum + entry.seconds, 0);
+  const lines = session.map(
+    (entry, index) =>
+      `${index + 1}. ${entry.position} for ${entry.seconds}s (detector confidence ${Math.round(
+        entry.confidence * 100
+      )}%)`
+  );
+  return `Session of ${total}s across ${session.length} posture changes:\n${lines.join("\n")}`;
+}
+
+function parseTips(raw) {
+  const text = String(raw || "").trim();
+  let tips = [];
+  try {
+    const parsed = JSON.parse(text.replace(/^```(?:json)?/i, "").replace(/```$/, "").trim());
+    if (Array.isArray(parsed)) tips = parsed;
+  } catch {
+    tips = text.split(/\n+/).map((line) => line.replace(/^[-*\d.\s]+/, ""));
+  }
+  return tips
+    .map((tip) => String(tip).replace(/\s+/g, " ").trim())
+    .filter((tip) => tip.length > 0)
+    .slice(0, COACH_MAX_TIPS)
+    .map((tip) => tip.slice(0, 160));
+}
+
+/* ------------------------------------------------------------------ admin */
+
+const ADMIN_STYLES = `
+  form { text-align: left; margin-top: 18px; }
+  label { display: block; font-size: 12px; color: #9aa7c0; margin: 14px 0 6px; }
+  input[type=password], input[type=text], input[type=number], select {
+    width: 100%; padding: 11px 13px; border-radius: 12px; font-size: 14px;
+    background: rgba(248,246,241,.07); color: #f8f6f1;
+    border: 1px solid rgba(248,246,241,.16);
+  }
+  input[type=submit] {
+    margin-top: 18px; width: 100%; padding: 12px; border: 0; border-radius: 12px;
+    background: #e3c88f; color: #0e1b3d; font-weight: 700; font-size: 14px; cursor: pointer;
+  }
+  .row { display: flex; align-items: center; gap: 8px; margin-top: 14px; font-size: 12px; color: #9aa7c0; }
+  .ok { color: #8fa596; font-weight: 700; }
+  .warn { color: #e3c88f; font-weight: 700; }
+  table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 12px; }
+  td { padding: 6px 0; border-bottom: 1px solid rgba(248,246,241,.07); text-align: left; color: #c3c9d6; }
+  a { color: #e3c88f; }
+`;
+
+async function adminSignature(token) {
+  return sha256hex(`${token}:admin-cookie:v1`);
+}
+
+async function isAdmin(request, token) {
+  const cookie = request.headers.get("cookie") || "";
+  const match = cookie.match(/(?:^|;\s*)ps_admin=([^;]+)/);
+  if (!match) return false;
+  return match[1] === (await adminSignature(token));
+}
+
+async function adminRoutes(request, env, url) {
+  const token = env.ADMIN_TOKEN || "";
+  if (!token) {
+    return html(errorPage("Set the ADMIN_TOKEN secret before using this page."), 503);
+  }
+
+  if (url.pathname === "/admin/login" && request.method === "POST") {
+    const form = await request.formData();
+    const password = String(form.get("password") || "");
+    if (password !== token) return html(loginPage("Wrong password."), 401);
+    const cookie = `${ADMIN_COOKIE}=${await adminSignature(
+      token
+    )}; Path=/admin; HttpOnly; Secure; SameSite=Strict; Max-Age=86400`;
+    return new Response(null, { status: 303, headers: { location: "/admin", "set-cookie": cookie } });
+  }
+
+  if (url.pathname === "/admin/logout") {
+    return new Response(null, {
+      status: 303,
+      headers: {
+        location: "/admin",
+        "set-cookie": `${ADMIN_COOKIE}=; Path=/admin; HttpOnly; Secure; SameSite=Strict; Max-Age=0`,
+      },
+    });
+  }
+
+  if (!(await isAdmin(request, token))) return html(loginPage(""), 401);
+
+  if (url.pathname === "/admin/settings" && request.method === "POST") {
+    const form = await request.formData();
+    const groqKey = String(form.get("groq_key") || "").trim();
+    const clearKey = form.get("clear_key") === "on";
+    const model = String(form.get("model") || "");
+    const limit = clampInt(form.get("daily_limit"));
+
+    if (clearKey) await deleteSetting(env, "groq_api_key");
+    else if (groqKey) await setSetting(env, "groq_api_key", groqKey);
+    if (COACH_ALLOWED_MODELS.includes(model)) await setSetting(env, "coach_model", model);
+    if (limit >= 1 && limit <= 50) await setSetting(env, "coach_daily_limit", String(limit));
+
+    return new Response(null, { status: 303, headers: { location: "/admin?saved=1" } });
+  }
+
+  const hasKey = Boolean((await getSetting(env, "groq_api_key")) || env.GROQ_API_KEY);
+  const model = (await getSetting(env, "coach_model")) || COACH_ALLOWED_MODELS[0];
+  const limit = clampInt(await getSetting(env, "coach_daily_limit")) || COACH_DAILY_LIMIT;
+  const usage = await env.DB.prepare(
+    "SELECT handle, day, calls FROM coach_usage ORDER BY day DESC, calls DESC LIMIT 10"
+  ).all();
+
+  return html(
+    adminPage({
+      hasKey,
+      model,
+      limit,
+      saved: url.searchParams.has("saved"),
+      usage: usage.results || [],
+    })
+  );
+}
+
+function loginPage(message) {
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Admin — Prayer Shield</title>
+<style>${STYLES}${ADMIN_STYLES}</style></head>
+<body><main class="card">
+  <div class="eyebrow">Prayer Shield</div>
+  <h1>Admin</h1>
+  ${message ? `<p class="empty">${escapeHtml(message)}</p>` : `<p class="empty">Enter the admin password.</p>`}
+  <form method="post" action="/admin/login">
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required>
+    <input type="submit" value="Sign in">
+  </form>
+</main></body></html>`;
+}
+
+function adminPage({ hasKey, model, limit, saved, usage }) {
+  const usageRows = usage
+    .map(
+      (row) =>
+        `<tr><td>${escapeHtml(row.handle)}</td><td>${escapeHtml(row.day)}</td><td>${row.calls}</td></tr>`
+    )
+    .join("");
+  const modelOptions = COACH_ALLOWED_MODELS.map(
+    (name) => `<option value="${name}"${name === model ? " selected" : ""}>${name}</option>`
+  ).join("");
+
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Admin — Prayer Shield</title>
+<style>${STYLES}${ADMIN_STYLES}</style></head>
+<body><main class="card">
+  <div class="eyebrow">Prayer Shield</div>
+  <h1>Coaching settings</h1>
+  <p class="empty">The AI key is stored here and used by the Worker. It never goes into the app.</p>
+
+  <p style="margin-top:16px" class="${hasKey ? "ok" : "warn"}">
+    ${hasKey ? "Groq key configured" : "No Groq key yet — coaching returns not_configured"}
+    ${saved ? " · saved" : ""}
+  </p>
+
+  <form method="post" action="/admin/settings">
+    <label for="groq_key">Groq API key${hasKey ? " (leave blank to keep the current one)" : ""}</label>
+    <input id="groq_key" name="groq_key" type="password" autocomplete="off" spellcheck="false" placeholder="gsk_…">
+
+    <label for="model">Model</label>
+    <select id="model" name="model">${modelOptions}</select>
+
+    <label for="daily_limit">Coaching calls per device per day (1–50)</label>
+    <input id="daily_limit" name="daily_limit" type="number" min="1" max="50" value="${limit}">
+
+    <div class="row"><input id="clear_key" name="clear_key" type="checkbox"><label for="clear_key" style="margin:0">Remove the stored key</label></div>
+
+    <input type="submit" value="Save">
+  </form>
+
+  <h2 style="font-size:14px;margin-top:26px;text-align:left">Recent coaching use</h2>
+  <table>
+    ${usageRows || `<tr><td colspan="3" style="color:#9aa7c0">No coaching calls yet.</td></tr>`}
+  </table>
+
+  <p style="margin-top:22px"><a href="/admin/logout">Sign out</a></p>
+</main></body></html>`;
+}
+
+function errorPage(message) {
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Admin — Prayer Shield</title>
+<style>${STYLES}${ADMIN_STYLES}</style></head>
+<body><main class="card">
+  <div class="eyebrow">Prayer Shield</div>
+  <h1>Admin unavailable</h1>
+  <p class="empty">${escapeHtml(message)}</p>
 </main></body></html>`;
 }
