@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only the generated share cards are exposed, and only for the app the user picks. -->
+<paths>
+    <cache-path name="share" path="share/" />
+</paths>

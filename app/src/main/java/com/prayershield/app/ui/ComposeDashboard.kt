@@ -416,6 +416,20 @@ fun PrayerProgressCard(
                     )
                 }
             }
+
+            TextButton(
+                onClick = { StreakCard.share(context) },
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Share,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = ink.copy(alpha = 0.85f)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("Share streak", fontSize = 13.sp, color = ink.copy(alpha = 0.85f))
+            }
         }
     }
 }
