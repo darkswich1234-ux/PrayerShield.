@@ -171,6 +171,16 @@ class PrayToUnlockActivity : ComponentActivity() {
         val blockedPackage = intent.getStringExtra(EXTRA_APP_PACKAGE).orEmpty()
         val appName = labelOf(blockedPackage)
         val prayer = PrayerManager.activeUnprayedWindow(this)
+        // Dismissing has to leave the blocked app behind; finishing alone would
+        // just hand the user straight back to it, which re-blocks on the spot.
+        onBackPressedDispatcher.addCallback(
+            this,
+            object : androidx.activity.OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    leaveToHome()
+                }
+            }
+        )
 
         setContent {
             PrayerShieldTheme(useAmoled = PrayerManager.isAmoledBlackEnabled(this)) {
@@ -194,11 +204,20 @@ class PrayToUnlockActivity : ComponentActivity() {
                             startActivity(Intent(this, MainActivity::class.java))
                             finish()
                         },
-                        onDismiss = { finish() }
+                        onDismiss = { leaveToHome() }
                     )
                 }
             }
         }
+    }
+
+    private fun leaveToHome() {
+        startActivity(
+            Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_HOME)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        finish()
     }
 
     private fun labelOf(packageName: String): String {
