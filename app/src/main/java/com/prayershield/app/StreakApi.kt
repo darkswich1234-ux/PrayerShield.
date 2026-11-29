@@ -26,7 +26,7 @@ data class LeagueEntry(val rank: Int, val name: String, val streak: Int, val wee
  */
 object StreakApi {
 
-    private const val BASE_URL = "https://prayer-shield-streak-api-2vvten-preview.freebuff.site"
+    private const val BASE_URL = "https://prayer-shield-streak-api-2vvten.freebuff.site"
     private const val PREFS = "prayer_shield_prefs"
     private const val KEY_HANDLE = "streak_handle"
     private const val KEY_SECRET = "streak_secret"
