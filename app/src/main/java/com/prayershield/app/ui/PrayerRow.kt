@@ -51,23 +51,24 @@ fun PrayerRow(
 ) {
     val context = LocalContext.current
     val isPrayed = PrayerManager.isPrayed(context, prayer)
-    val isActive = prayer == activePrayer && !isPrayed
-    val markable = !isPrayed && PrayerManager.canMarkPrayed(context, prayer)
+    val accounted = PrayerManager.isAccounted(context, prayer)
+    val isActive = prayer == activePrayer && !accounted
+    val markable = !accounted && PrayerManager.canMarkPrayed(context, prayer)
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 
     val background = when {
-        isPrayed || isActive -> CardNavy
+        accounted || isActive -> CardNavy
         dark -> Color(0xFF161616)
         else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
     }
-    val titleColor = if (isPrayed || isActive) Color(0xFFF8F6F1) else MaterialTheme.colorScheme.onSurface
-    val mutedColor = if (isPrayed || isActive) Color(0xFFC3C9D6) else MaterialTheme.colorScheme.onSurfaceVariant
+    val titleColor = if (accounted || isActive) Color(0xFFF8F6F1) else MaterialTheme.colorScheme.onSurface
+    val mutedColor = if (accounted || isActive) Color(0xFFC3C9D6) else MaterialTheme.colorScheme.onSurfaceVariant
 
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
-            .clickable(enabled = !isPrayed) {
+            .clickable(enabled = !accounted) {
                 if (!PrayerManager.canMarkPrayed(context, prayer)) {
                     Toast.makeText(context, "Not time for $prayer yet.", Toast.LENGTH_SHORT).show()
                 } else if (requireGuided) {
@@ -86,7 +87,7 @@ fun PrayerRow(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 13.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (isPrayed) {
+            if (accounted) {
                 Box(
                     modifier = Modifier.size(30.dp).clip(CircleShape).background(Sage),
                     contentAlignment = Alignment.Center
@@ -121,7 +122,7 @@ fun PrayerRow(
             )
             Spacer(Modifier.width(16.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (isPrayed) {
+                if (accounted) {
                     Icon(
                         imageVector = Icons.Filled.CheckCircle,
                         contentDescription = null,
@@ -141,13 +142,14 @@ fun PrayerRow(
                 Text(
                     text = when {
                         isPrayed -> "Done"
+                        accounted -> "Skipped"
                         markable -> if (requireGuided) "Pray" else "Mark"
                         else -> "Later"
                     },
                     fontSize = 14.sp,
                     fontWeight = if (markable) FontWeight.Bold else FontWeight.Normal,
                     color = when {
-                        isPrayed -> mutedColor
+                        accounted -> mutedColor
                         markable -> Gold
                         else -> mutedColor.copy(alpha = 0.6f)
                     }

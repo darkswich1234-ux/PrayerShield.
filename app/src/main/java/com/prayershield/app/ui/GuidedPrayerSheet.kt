@@ -9,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.view.LifecycleCameraController
 import androidx.camera.view.PreviewView
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -61,6 +62,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
+import androidx.compose.material.icons.filled.Refresh
 import com.prayershield.app.CoachFrame
 import com.prayershield.app.CoachResult
 import com.prayershield.app.PrayerManager
@@ -333,20 +335,22 @@ private fun CameraRunning(
     var steps by remember { mutableIntStateOf(0) }
     var seconds by remember { mutableIntStateOf(0) }
 
+    var useBack by remember { mutableStateOf(PrayerManager.useBackCamera(context)) }
+    val activity = remember { context.findActivity() }
+
     val controller = remember {
         LifecycleCameraController(context).apply {
             cameraSelector = CameraSelector.DEFAULT_FRONT_CAMERA
         }
     }
 
-    val landscape = remember { PrayerManager.isLandscapePrayerEnabled(context) }
-    val activity = remember { context.findActivity() }
-
-    DisposableEffect(lifecycleOwner) {
+    // Rebinding is the supported way to change camera while the controller is live.
+    DisposableEffect(lifecycleOwner, useBack) {
+        // Auto-rotate while the session is open, then put the phone back as it was.
         val previousOrientation = activity?.requestedOrientation
-        if (landscape) {
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        }
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR
+        controller.cameraSelector =
+            if (useBack) CameraSelector.DEFAULT_BACK_CAMERA else CameraSelector.DEFAULT_FRONT_CAMERA
         val executor = Executors.newSingleThreadExecutor()
         val analyzer = PrayerPoseAnalyzer(
             onPose = { posture, confidence ->
@@ -374,10 +378,8 @@ private fun CameraRunning(
             controller.unbind()
             executor.shutdown()
             analyzer.close()
-            if (landscape) {
-                activity?.requestedOrientation =
-                    previousOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            }
+            activity?.requestedOrientation =
+                previousOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
     }
 
@@ -428,6 +430,36 @@ private fun CameraRunning(
                 }
             }
             Surface(
+                shape = CircleShape,
+                color = Color(0xCC0E1B3D),
+                modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .clickable {
+                            useBack = !useBack
+                            PrayerManager.setUseBackCamera(context, useBack)
+                        }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Refresh,
+                        contentDescription = if (useBack) "Switch to front camera" else "Switch to back camera",
+                        tint = Gold,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        if (useBack) "Front" else "Back",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Gold
+                    )
+                }
+            }
+            Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = Color(0xCC0E1B3D),
                 modifier = Modifier.align(Alignment.TopEnd).padding(10.dp)
@@ -462,7 +494,7 @@ private fun CameraRunning(
             )
         }
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(10.dp))
         Button(
             onClick = { onFinish(tracker.snapshot(), frames.toList()) },
             enabled = steps > 0,

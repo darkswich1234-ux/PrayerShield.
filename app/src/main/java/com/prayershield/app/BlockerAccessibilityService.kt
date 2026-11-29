@@ -3,6 +3,7 @@ package com.prayershield.app
 import android.accessibilityservice.AccessibilityService
 import android.view.accessibility.AccessibilityEvent
 import android.widget.Toast
+import com.prayershield.app.ui.PrayToUnlockActivity
 
 class BlockerAccessibilityService : AccessibilityService() {
 
@@ -40,13 +41,18 @@ class BlockerAccessibilityService : AccessibilityService() {
     private fun blockAndNotify(packageName: String) {
         performGlobalAction(GLOBAL_ACTION_HOME)
 
+        val prayer = PrayerManager.activeUnprayedWindow(this)
+        // During a prayer window the app is replaced by the unlock screen, not a toast.
+        if (prayer != null) {
+            runCatching { startActivity(PrayToUnlockActivity.intentFor(this, packageName)) }
+            return
+        }
+
         val now = System.currentTimeMillis()
         if (packageName != lastToastPackage || now - lastToastTime > 3000) {
-            val prayer = PrayerManager.activeUnprayedWindow(this)
             Toast.makeText(
                 this,
-                if (prayer != null) "Time for $prayer. Open Prayer Shield and mark it done to unlock this."
-                else "Mark your current prayer as done to unlock this.",
+                "Mark your current prayer as done to unlock this.",
                 Toast.LENGTH_LONG,
             ).show()
             lastToastPackage = packageName

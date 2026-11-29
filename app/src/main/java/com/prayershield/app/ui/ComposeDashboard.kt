@@ -206,7 +206,7 @@ fun PrayersTab(onRequestLocation: () -> Unit) {
         StreakApi.autoPublish(context)
     }
     
-    val doneToday = PrayerManager.PRAYERS.count { PrayerManager.isPrayed(context, it) }
+    val doneToday = PrayerManager.PRAYERS.count { PrayerManager.isAccounted(context, it) }
     val allDone = doneToday == PrayerManager.PRAYERS.size
     val dynamicStreakBackground = PrayerManager.isDynamicStreakBackgroundEnabled(context)
     
@@ -773,7 +773,7 @@ fun ProtectTab(
     var dynamicSky by remember { mutableStateOf(PrayerManager.isDynamicStreakBackgroundEnabled(context)) }
     var guidedRequired by remember { mutableStateOf(PrayerManager.isGuidedMarkRequired(context)) }
     var sendStills by remember { mutableStateOf(PrayerManager.sendStillsToAi(context)) }
-    var landscapePrayer by remember { mutableStateOf(PrayerManager.isLandscapePrayerEnabled(context)) }
+    var skipFajr by remember { mutableStateOf(PrayerManager.isFajrSkipped(context)) }
     
     val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
     val adminComp = ComponentName(context, PrayerShieldDeviceAdminReceiver::class.java)
@@ -819,12 +819,12 @@ fun ProtectTab(
             }
             Spacer(Modifier.height(16.dp))
             ToggleRow(
-                "Landscape Camera",
-                "Turn the guided prayer camera sideways for a wider view.",
-                landscapePrayer
+                "Skip Fajr",
+                "Fajr no longer breaks the streak — the day counts on the other four.",
+                skipFajr
             ) {
-                landscapePrayer = it
-                PrayerManager.setLandscapePrayerEnabled(context, it)
+                skipFajr = it
+                PrayerManager.setSkipFajr(context, it)
             }
             Spacer(Modifier.height(16.dp))
             Button(

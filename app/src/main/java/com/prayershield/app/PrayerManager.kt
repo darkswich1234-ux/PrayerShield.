@@ -105,7 +105,32 @@ object PrayerManager {
     }
 
     private fun allPrayedOnDate(context: Context, date: String): Boolean {
-        return PRAYERS.all { isPrayedOnDate(context, it, date) }
+        return PRAYERS.all { isAccountedOnDate(context, it, date) }
+    }
+
+    /**
+     * Whether Fajr is exempt: many people do not pick up their phone on waking, so
+     * skipping it keeps the day (and the streak) from breaking for that reason alone.
+     */
+    fun isFajrSkipped(context: Context): Boolean {
+        return prefs(context).getBoolean("skip_fajr", false)
+    }
+
+    fun setSkipFajr(context: Context, skip: Boolean) {
+        prefs(context).edit { putBoolean("skip_fajr", skip) }
+        val today = todayKey()
+        if (skip) recordDayCompletionIfNeeded(context, today)
+        syncStreak(context)
+    }
+
+    /** Prayed, or exempt for the day. This is what the streak counts. */
+    fun isAccounted(context: Context, prayer: String): Boolean {
+        return isAccountedOnDate(context, prayer, todayKey())
+    }
+
+    private fun isAccountedOnDate(context: Context, prayer: String, date: String): Boolean {
+        if (isPrayedOnDate(context, prayer, date)) return true
+        return prayer == "Fajr" && isFajrSkipped(context)
     }
 
     private fun recordDayCompletionIfNeeded(context: Context, date: String) {
@@ -373,13 +398,16 @@ object PrayerManager {
         prefs(context).edit { putBoolean("coach_send_stills", enabled) }
     }
 
-    /** Turns the guided prayer camera screen sideways while it is open. */
-    fun isLandscapePrayerEnabled(context: Context): Boolean {
-        return prefs(context).getBoolean("guided_landscape", false)
+    /**
+     * Which camera the guided prayer session uses: the back one is for a phone propped
+     * up in front of you, the front one for a phone you can see yourself in.
+     */
+    fun useBackCamera(context: Context): Boolean {
+        return prefs(context).getBoolean("guided_back_camera", false)
     }
 
-    fun setLandscapePrayerEnabled(context: Context, enabled: Boolean) {
-        prefs(context).edit { putBoolean("guided_landscape", enabled) }
+    fun setUseBackCamera(context: Context, back: Boolean) {
+        prefs(context).edit { putBoolean("guided_back_camera", back) }
     }
 
     /** Shown once, before the first guided prayer can send anything to the AI. */
