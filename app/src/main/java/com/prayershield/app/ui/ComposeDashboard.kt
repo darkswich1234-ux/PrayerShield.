@@ -158,9 +158,11 @@ fun MainContent(
             },
             text = {
                 Text(
-                    "When you finish a guided prayer, the timings of each position — never video, " +
-                        "photos or audio — are sent to an AI service (Groq) so it can write your tips.\n\n" +
-                        "The camera feed is analysed on this phone and never leaves it.",
+                    "When you finish a guided prayer, a few still frames of you praying and the " +
+                        "timings of each position are sent to an AI service (Groq) so it can check your " +
+                        "posture and write your tips. No audio is recorded and nothing is stored.\n\n" +
+                        "Posture detection itself runs on this phone; guided prayer can be turned off " +
+                        "in Settings.",
                     fontSize = 13.sp
                 )
             },

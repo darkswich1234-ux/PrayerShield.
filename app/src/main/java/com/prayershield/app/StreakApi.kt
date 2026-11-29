@@ -20,6 +20,9 @@ data class LeagueEntry(val rank: Int, val name: String, val streak: Int, val wee
 /** One posture held during a guided prayer, as the detector saw it. */
 data class CoachStep(val position: String, val seconds: Int, val confidence: Float = 0.9f)
 
+/** A still from the camera, kept only to send with the coaching request. */
+data class CoachFrame(val position: String, val image: String)
+
 sealed interface CoachResult {
     data class Tips(val tips: List<String>) : CoachResult
     data class NotConfigured(val message: String) : CoachResult
@@ -191,7 +194,11 @@ object StreakApi {
      * Asks the Worker for coaching on a finished session. Only timings are sent; the
      * AI key lives on the server, so the worst case here is a "not configured" answer.
      */
-    suspend fun coach(context: Context, session: List<CoachStep>): CoachResult = withContext(Dispatchers.IO) {
+    suspend fun coach(
+        context: Context,
+        session: List<CoachStep>,
+        frames: List<CoachFrame> = emptyList()
+    ): CoachResult = withContext(Dispatchers.IO) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val handle = handle(context)
         val secret = prefs.getString(KEY_SECRET, null) ?: newSecret().also {
@@ -209,6 +216,19 @@ object StreakApi {
                                 put("position", step.position)
                                 put("seconds", step.seconds)
                                 put("confidence", step.confidence.toDouble())
+                            }
+                        )
+                    }
+                }
+            )
+            put(
+                "frames",
+                JSONArray().apply {
+                    frames.forEach { frame ->
+                        put(
+                            JSONObject().apply {
+                                put("position", frame.position)
+                                put("image", frame.image)
                             }
                         )
                     }
@@ -244,7 +264,13 @@ object StreakApi {
                 code == 503 -> CoachResult.NotConfigured(
                     body?.optString("message").orEmpty().ifBlank { "Coaching is not set up yet." }
                 )
-                code == 429 -> CoachResult.QuotaExceeded(body?.optInt("limit", 5) ?: 5)
+                code == 429 && body?.optString("error") == "quota_exceeded" ->
+                    CoachResult.QuotaExceeded(body.optInt("limit", 5))
+
+                code == 429 -> CoachResult.Failed(
+                    body?.optString("message").orEmpty()
+                        .ifBlank { "Coaching is busy right now. Try again in a minute." }
+                )
                 code == 403 -> CoachResult.Failed("This league name belongs to another device.")
                 else -> CoachResult.Failed("Coaching is unavailable right now (server said $code).")
             }

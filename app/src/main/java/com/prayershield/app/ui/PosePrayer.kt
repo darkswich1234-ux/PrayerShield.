@@ -1,8 +1,12 @@
 package com.prayershield.app.ui
 
 import android.annotation.SuppressLint
+import android.graphics.Bitmap
+import android.graphics.Matrix
+import android.util.Base64
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
+import java.io.ByteArrayOutputStream
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.pose.Pose
 import com.google.mlkit.vision.pose.PoseDetection
@@ -92,8 +96,17 @@ object PrayerPose {
     private const val MIN_BODY_SPAN = 0.18f
 }
 
-/** Runs pose detection on camera frames and reports what it sees. */
-class PrayerPoseAnalyzer(private val onPose: (String, Float) -> Unit) : ImageAnalysis.Analyzer {
+/**
+ * Runs pose detection on camera frames and reports what it sees.
+ *
+ * [onPose] decides whether a posture is worth keeping; returning true asks the
+ * analyzer to hand back a small JPEG of that exact frame, which is what the vision
+ * model looks at. Frames are never written to disk.
+ */
+class PrayerPoseAnalyzer(
+    private val onPose: (String, Float) -> Boolean,
+    private val onFrame: (String) -> Unit
+) : ImageAnalysis.Analyzer {
 
     private val detector = PoseDetection.getClient(
         PoseDetectorOptions.Builder()
@@ -119,7 +132,11 @@ class PrayerPoseAnalyzer(private val onPose: (String, Float) -> Unit) : ImageAna
         detector.process(image)
             // This build of the detector returns a single pose per frame.
             .addOnSuccessListener { pose: Pose ->
-                PrayerPose.classify(pose)?.let { (posture, confidence) -> onPose(posture, confidence) }
+                PrayerPose.classify(pose)?.let { (posture, confidence) ->
+                    if (onPose(posture, confidence)) {
+                        runCatching { snapshot(imageProxy) }.getOrNull()?.let(onFrame)
+                    }
+                }
             }
             .addOnCompleteListener {
                 busy = false
@@ -127,5 +144,40 @@ class PrayerPoseAnalyzer(private val onPose: (String, Float) -> Unit) : ImageAna
             }
     }
 
+    /** Small, upright, compressed JPEG — enough for posture, small enough to upload. */
+    private fun snapshot(proxy: ImageProxy): String? {
+        val source = proxy.toBitmap()
+        val rotated = Bitmap.createBitmap(
+            source,
+            0,
+            0,
+            source.width,
+            source.height,
+            Matrix().apply { postRotate(proxy.imageInfo.rotationDegrees.toFloat()) },
+            true
+        )
+        val longest = maxOf(rotated.width, rotated.height)
+        val scale = MAX_EDGE / longest.toFloat()
+        val scaled = if (scale < 1f) {
+            Bitmap.createScaledBitmap(
+                rotated,
+                (rotated.width * scale).toInt().coerceAtLeast(1),
+                (rotated.height * scale).toInt().coerceAtLeast(1),
+                true
+            )
+        } else {
+            rotated
+        }
+
+        val out = ByteArrayOutputStream()
+        scaled.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
+        return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+    }
+
     fun close() = detector.close()
+
+    private companion object {
+        const val MAX_EDGE = 360f
+        const val JPEG_QUALITY = 50
+    }
 }

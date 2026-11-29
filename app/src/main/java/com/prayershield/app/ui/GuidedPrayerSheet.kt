@@ -57,12 +57,15 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.prayershield.app.CoachFrame
 import com.prayershield.app.CoachResult
 import com.prayershield.app.CoachStep
 import com.prayershield.app.StreakApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 private val Gold = Color(0xFFE3C88F)
 private val Sage = Color(0xFF8FA596)
@@ -108,6 +111,7 @@ fun GuidedPrayerSheet(
     var sending by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<CoachResult?>(null) }
     var lastSession by remember { mutableStateOf<List<CoachStep>>(emptyList()) }
+    var lastFrames by remember { mutableStateOf<List<CoachFrame>>(emptyList()) }
     var permissionNote by remember { mutableStateOf<String?>(null) }
 
     var cameraAllowed by remember {
@@ -128,9 +132,10 @@ fun GuidedPrayerSheet(
         }
     }
 
-    fun send(session: List<CoachStep>) {
+    fun send(session: List<CoachStep>, frames: List<CoachFrame> = emptyList()) {
         if (session.isEmpty()) return
         lastSession = session
+        lastFrames = frames
         cameraRunning = false
         manualStarted = false
         // The prayer counts as done once a session has been timed, whatever the server says.
@@ -140,7 +145,7 @@ fun GuidedPrayerSheet(
         }
         sending = true
         scope.launch {
-            result = StreakApi.coach(context, session)
+            result = StreakApi.coach(context, session, frames)
             sending = false
         }
     }
@@ -191,12 +196,12 @@ fun GuidedPrayerSheet(
                         result = result!!,
                         onRetry = {
                             result = null
-                            send(lastSession)
+                            send(lastSession, lastFrames)
                         }
                     )
 
                     cameraRunning -> CameraRunning(
-                        onFinish = { send(it) },
+                        onFinish = { steps, frames -> send(steps, frames) },
                         onStop = { cameraRunning = false }
                     )
 
@@ -221,7 +226,8 @@ fun GuidedPrayerSheet(
 
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    "Analysis runs on this phone. Only the timings are sent, and only if you finish.",
+                    "Posture detection runs on this phone. A few stills and the timings are sent " +
+                        "when you finish, and nothing is stored.",
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -246,8 +252,8 @@ private fun Intro(
         )
         Spacer(Modifier.height(10.dp))
         Text(
-            "When you finish, those timings — never video or audio — go to an AI, which " +
-                "writes the tips.",
+            "When you finish, a few still frames plus the timings go to an AI so it can see how " +
+                "you hold each position and write the tips. Nothing is stored.",
             fontSize = 12.sp,
             color = Gold
         )
@@ -280,13 +286,16 @@ private fun Intro(
 
 @Composable
 private fun CameraRunning(
-    onFinish: (List<CoachStep>) -> Unit,
+    onFinish: (List<CoachStep>, List<CoachFrame>) -> Unit,
     onStop: () -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val tracker = remember { PoseTracker() }
     val handler = remember { Handler(Looper.getMainLooper()) }
+    val frames = remember { mutableStateListOf<CoachFrame>() }
+    val pendingPosture = remember { AtomicReference(PrayerPose.STANDING) }
+    val frameCount = remember { AtomicInteger(0) }
     var shown by remember { mutableStateOf<String?>(null) }
     var steps by remember { mutableIntStateOf(0) }
     var seconds by remember { mutableIntStateOf(0) }
@@ -299,13 +308,24 @@ private fun CameraRunning(
 
     DisposableEffect(lifecycleOwner) {
         val executor = Executors.newSingleThreadExecutor()
-        val analyzer = PrayerPoseAnalyzer { posture, confidence ->
-            tracker.onPosture(posture, confidence)
-            handler.post {
-                if (shown != posture) shown = posture
-                steps = tracker.committedCount
+        val analyzer = PrayerPoseAnalyzer(
+            onPose = { posture, confidence ->
+                val committed = tracker.onPosture(posture, confidence)
+                if (committed) pendingPosture.set(posture)
+                handler.post {
+                    if (shown != posture) shown = posture
+                    steps = tracker.committedCount
+                }
+                committed
+            },
+            onFrame = { image ->
+                if (frameCount.get() < MAX_FRAMES) {
+                    frameCount.incrementAndGet()
+                    val posture = pendingPosture.get()
+                    handler.post { frames.add(CoachFrame(posture, image)) }
+                }
             }
-        }
+        )
         controller.setImageAnalysisAnalyzer(executor, analyzer)
         controller.bindToLifecycle(lifecycleOwner)
 
@@ -389,7 +409,7 @@ private fun CameraRunning(
 
         Spacer(Modifier.height(14.dp))
         Button(
-            onClick = { onFinish(tracker.snapshot()) },
+            onClick = { onFinish(tracker.snapshot(), frames.toList()) },
             enabled = steps > 0,
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(18.dp),
@@ -620,6 +640,9 @@ private class PoseTracker {
         const val MIN_CONFIDENCE = 0.6f
     }
 }
+
+/** Two stills: enough to judge posture, and within the vision model's token budget. */
+private const val MAX_FRAMES = 2
 
 private fun clock(seconds: Int): String {
     val minutes = seconds / 60

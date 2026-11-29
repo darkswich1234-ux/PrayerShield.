@@ -16,6 +16,10 @@ const COACH_MAX_TIPS = 3;
 // Groq retired llama-3.3-70b-versatile and llama-3.1-8b-instant on 2026-08-16.
 const COACH_ALLOWED_MODELS = ["openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b"];
 const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
+// Vision-capable, so the model can look at the stills instead of only the timings.
+const COACH_VISION_MODEL = "qwen/qwen3.8-27b";
+const MAX_FRAMES = 2;
+const MAX_FRAME_CHARS = 300_000;
 const ADMIN_COOKIE = "ps_admin";
 const MAX_NAME = 24;
 const MIN_PUBLISH_GAP_MS = 15_000;
@@ -393,6 +397,12 @@ const COACH_SYSTEM_PROMPT =
   "move on sooner. Never restate the numbers as a list, never give generic advice, no markdown. " +
   "Example: \"Sujud averaged 1s — hold each sujud for at least 3s before rising.\"";
 
+const COACH_VISION_PROMPT =
+  "You also receive still frames from the camera, in the order listed. Look at the body in them: " +
+  "back and neck line in sujud, elbows and knees in ruku, where the gaze is, whether the spine is " +
+  "straight in qiyam. Say what you can actually see in a frame, tie it to the seconds measured for " +
+  "that posture, and still keep each tip to one sentence.";
+
 const COACH_REPAIR_PROMPT =
   "The previous answer read like a list of measurements, not advice. Reply again with a JSON array " +
   "of exactly 3 sentences. Each must name a posture (qiyam, ruku, sujud or jalsa), quote its " +
@@ -476,12 +486,29 @@ async function coach(request, env) {
     ? configuredModel
     : COACH_ALLOWED_MODELS[0];
 
-  const facts = sessionFacts(session);
+  const frames = sanitizeFrames(body.frames);
+  const facts =
+    sessionFacts(session) +
+    (frames.length
+      ? `\nStills attached, in this order: ${frames.map((f) => f.position).join(", ")}.`
+      : "");
+
+  // Images need a vision model, whatever the text model is set to.
+  const activeModel = frames.length ? COACH_VISION_MODEL : model;
   let tips = [];
 
-  const first = await askForTips(apiKey, model, facts, false);
+  const first = await askForTips(apiKey, activeModel, facts, frames, false);
   if (first.tips) {
     tips = first.tips;
+  } else if (first.status === 429) {
+    // The vision model meters input tokens per minute; retrying now only deepens it.
+    return json(
+      {
+        error: "busy",
+        message: "Coaching is busy right now — the vision model is rate limited. Try again in a minute.",
+      },
+      429
+    );
   } else if (first.error === "upstream") {
     return json({ error: "upstream", status: first.status, detail: first.detail }, 502);
   } else {
@@ -489,12 +516,18 @@ async function coach(request, env) {
   }
 
   // One stricter retry rather than shipping advice that ignores the measurements.
-  if (!isSpecific(tips)) {
-    const second = await askForTips(apiKey, model, facts, true);
+  if (!isSpecific(tips) && !frames.length) {
+    const second = await askForTips(apiKey, activeModel, facts, [], true);
     if (second.tips && isSpecific(second.tips)) tips = second.tips;
   }
 
-  if (tips.length === 0) return json({ error: "no_tips" }, 502);
+  // Last resort: the text model on the measurements alone still beats an error screen.
+  if (!isSpecific(tips)) {
+    const third = await askForTips(apiKey, model, facts, [], true);
+    if (third.tips && isSpecific(third.tips)) tips = third.tips;
+  }
+
+  if (!isSpecific(tips)) return json({ error: "no_tips" }, 502);
 
   await env.DB.prepare(
     "INSERT INTO coach_usage (handle, day, calls) VALUES (?, ?, 1) ON CONFLICT(handle, day) DO UPDATE SET calls = calls + 1"
@@ -502,7 +535,11 @@ async function coach(request, env) {
     .bind(handle, day)
     .run();
 
-  return json({ tips, quota: { used: used + 1, limit } });
+  return json({
+    tips,
+    quota: { used: used + 1, limit },
+    saw: frames.length,
+  });
 }
 
 function sanitizeSession(raw) {
@@ -589,7 +626,22 @@ function isSpecific(tips) {
   );
 }
 
-async function askForTips(apiKey, model, facts, repair) {
+function sanitizeFrames(raw) {
+  if (!Array.isArray(raw)) return [];
+  const clean = [];
+  for (const item of raw.slice(0, MAX_FRAMES)) {
+    if (!item || typeof item !== "object") continue;
+    const image = String(item.image || "");
+    if (image.length < 100 || image.length > MAX_FRAME_CHARS) continue;
+    if (!/^[A-Za-z0-9+/=]+$/.test(image)) continue;
+    const position = String(item.position || "").toLowerCase().trim();
+    if (!HANDLE_RE.test(position)) continue;
+    clean.push({ position, image });
+  }
+  return clean;
+}
+
+async function askForTips(apiKey, model, facts, frames, repair) {
   let response;
   try {
     response = await fetch(GROQ_URL, {
@@ -601,13 +653,32 @@ async function askForTips(apiKey, model, facts, repair) {
       body: JSON.stringify({
         model,
         temperature: repair ? 0.2 : 0.4,
-        max_tokens: 700,
+        // Vision answers run longer; the earlier 700 cut the JSON off mid-string.
+        max_tokens: frames.length ? 1400 : 700,
         // The gpt-oss models are reasoning models; keep the thinking short so the
         // tokens are spent on the tips themselves.
         reasoning_effort: "low",
         messages: [
-          { role: "system", content: repair ? COACH_REPAIR_PROMPT : COACH_SYSTEM_PROMPT },
-          { role: "user", content: facts },
+          {
+            role: "system",
+            content: repair
+              ? COACH_REPAIR_PROMPT
+              : frames.length
+                ? `${COACH_SYSTEM_PROMPT} ${COACH_VISION_PROMPT}`
+                : COACH_SYSTEM_PROMPT,
+          },
+          {
+            role: "user",
+            content: frames.length
+              ? [
+                  { type: "text", text: facts },
+                  ...frames.map((frame) => ({
+                    type: "image_url",
+                    image_url: { url: `data:image/jpeg;base64,${frame.image}` },
+                  })),
+                ]
+              : facts,
+          },
         ],
       }),
     });
@@ -626,19 +697,31 @@ async function askForTips(apiKey, model, facts, repair) {
 }
 
 function parseTips(raw) {
-  const text = String(raw || "").trim();
-  let tips = [];
+  let text = String(raw || "").trim().replace(/^```(?:json)?/i, "").replace(/```$/, "").trim();
+
+  // Work inside the array if the model wrapped it in prose.
+  const start = text.indexOf("[");
+  const end = text.lastIndexOf("]");
+  if (start >= 0 && end > start) text = text.slice(start, end + 1);
+
   try {
-    const parsed = JSON.parse(text.replace(/^```(?:json)?/i, "").replace(/```$/, "").trim());
-    if (Array.isArray(parsed)) tips = parsed;
+    const parsed = JSON.parse(text);
+    if (Array.isArray(parsed)) return normalizeTips(parsed);
   } catch {
-    tips = text.split(/\n+/).map((line) => line.replace(/^[-*\d.\s]+/, ""));
+    // Truncated output: recover the complete quoted strings and drop the stump.
   }
-  return tips
-    .map((tip) => String(tip).replace(/\s+/g, " ").trim())
-    .filter((tip) => tip.length > 0)
+
+  const quoted = [...text.matchAll(/"((?:[^"\\]|\\.){12,})"/g)].map((match) => match[1]);
+  return normalizeTips(quoted);
+}
+
+function normalizeTips(list) {
+  return list
+    .map((tip) => String(tip).replace(/\\n/g, " ").replace(/\s+/g, " ").trim())
+    .map((tip) => tip.replace(/^[\[\]",]+|[",\[\]]+$/g, "").trim())
+    .filter((tip) => tip.length > 12 && /[a-z]/i.test(tip))
     .slice(0, COACH_MAX_TIPS)
-    .map((tip) => tip.slice(0, 160));
+    .map((tip) => (tip.length > 200 ? `${tip.slice(0, 197).trimEnd()}…` : tip));
 }
 
 /* ------------------------------------------------------------------ admin */
