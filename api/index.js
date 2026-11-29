@@ -49,7 +49,7 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "OPTIONS") {
-      return new Response(null, { status: 204, headers: { Allow: "GET, POST, OPTIONS" } });
+      return new Response(null, { status: 204, headers: { Allow: "GET, POST, DELETE, OPTIONS" } });
     }
     if (url.pathname === "/") return html(landingPage());
 
@@ -69,6 +69,7 @@ export default {
 
       if (request.method === "GET") return await readStreak(env, handle, request);
       if (request.method === "POST") return await publishStreak(request, env, handle);
+      if (request.method === "DELETE") return await deleteStreak(request, env, handle);
       return json({ error: "method_not_allowed" }, 405);
     } catch {
       return json({ error: "server_error" }, 500);
@@ -157,6 +158,25 @@ async function publishStreak(request, env, handle) {
   }
 
   return json(toView({ handle, name, streak, best, days, week, beads, updated_at: now }), 200);
+}
+
+/**
+ * Removes a published streak. Only the device holding the handle's key can do it,
+ * which is also the "take my streak down" control the app exposes.
+ */
+async function deleteStreak(request, env, handle) {
+  const key = request.headers.get("x-streak-key") || "";
+  if (key.length < 20 || key.length > 128) return json({ error: "missing_key" }, 401);
+
+  const row = await env.DB.prepare("SELECT key_hash FROM streaks WHERE handle = ?")
+    .bind(handle)
+    .first();
+  if (!row) return json({ error: "not_found" }, 404);
+
+  if (row.key_hash !== (await sha256hex(key))) return json({ error: "forbidden" }, 403);
+
+  await env.DB.prepare("DELETE FROM streaks WHERE handle = ?").bind(handle).run();
+  return json({ deleted: true, handle }, 200);
 }
 
 function toView(row) {
