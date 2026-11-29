@@ -902,6 +902,49 @@ fun ProtectTab(
                     Text("End: ${minutesToLabel(safeEnd)}", fontSize = 12.sp)
                 }
             }
+
+            Spacer(Modifier.height(12.dp))
+            var safeDays by remember { mutableStateOf(PrayerManager.getSafeDays(context)) }
+            val dayChoices = listOf(
+                Calendar.MONDAY to "Mo",
+                Calendar.TUESDAY to "Tu",
+                Calendar.WEDNESDAY to "We",
+                Calendar.THURSDAY to "Th",
+                Calendar.FRIDAY to "Fr",
+                Calendar.SATURDAY to "Sa",
+                Calendar.SUNDAY to "Su"
+            )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                dayChoices.forEach { (day, label) ->
+                    val on = day in safeDays
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (on) Color(0xFF8FA596) else MaterialTheme.colorScheme.surfaceVariant)
+                            .clickable {
+                                val next = if (on) safeDays - day else safeDays + day
+                                safeDays = next
+                                PrayerManager.setSafeDays(context, next)
+                            }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            label,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (on) Color(0xFF0E1B3D) else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Safe Times apply only on the days selected here — a school or work week by default.",
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
 
         Spacer(Modifier.height(32.dp))

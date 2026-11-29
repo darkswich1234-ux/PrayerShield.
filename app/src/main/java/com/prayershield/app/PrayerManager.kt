@@ -119,7 +119,15 @@ object PrayerManager {
     fun setSkipFajr(context: Context, skip: Boolean) {
         prefs(context).edit { putBoolean("skip_fajr", skip) }
         val today = todayKey()
-        if (skip) recordDayCompletionIfNeeded(context, today)
+        if (skip) {
+            recordDayCompletionIfNeeded(context, today)
+        } else if (!allPrayedOnDate(context, today)) {
+            // The exemption may have been what completed today; revoke the day with it.
+            val completed = HashSet(getCompletedDates(context))
+            if (completed.remove(today)) {
+                prefs(context).edit { putStringSet(COMPLETED_DATES, completed) }
+            }
+        }
         syncStreak(context)
     }
 
@@ -338,6 +346,7 @@ object PrayerManager {
     private const val SAFE_TIMES_ENABLED = "safe_times_enabled"
     private const val SAFE_START_MINUTES = "safe_start_minutes"
     private const val SAFE_END_MINUTES = "safe_end_minutes"
+    private const val SAFE_DAYS = "safe_days"
 
     fun isAutoLocationEnabled(context: Context): Boolean {
         return prefs(context).getBoolean(AUTO_LOCATION_ENABLED, false)
@@ -443,10 +452,37 @@ object PrayerManager {
         prefs(context).edit { putInt(SAFE_END_MINUTES, minutes) }
     }
 
+    /** Calendar.MONDAY..SUNDAY (1..7) values. Safe Times only apply on these days. */
+    fun getSafeDays(context: Context): Set<Int> {
+        val stored = prefs(context).getString(SAFE_DAYS, null)
+            ?: return setOf(
+                java.util.Calendar.MONDAY,
+                java.util.Calendar.TUESDAY,
+                java.util.Calendar.WEDNESDAY,
+                java.util.Calendar.THURSDAY,
+                java.util.Calendar.FRIDAY
+            )
+        return stored.split(',').mapNotNull { it.trim().toIntOrNull() }.toSet()
+    }
+
+    fun setSafeDays(context: Context, days: Set<Int>) {
+        prefs(context).edit { putString(SAFE_DAYS, days.sorted().joinToString(",")) }
+    }
+
     fun isSafeTimeActive(context: Context): Boolean {
         if (!isSafeTimesEnabled(context)) return false
+
+        val start = getSafeStartTime(context)
+        val end = getSafeEndTime(context)
         val now = currentMinutes()
-        return isTimeInRange(now, getSafeStartTime(context), getSafeEndTime(context))
+        if (!isTimeInRange(now, start, end)) return false
+
+        val days = getSafeDays(context)
+        if (days.isEmpty()) return false
+        val today = java.util.Calendar.getInstance().get(java.util.Calendar.DAY_OF_WEEK)
+        // A window that crossed midnight belongs to the day it started on.
+        val day = if (start > end && now < end) (today + 5) % 7 + 1 else today
+        return days.contains(day)
     }
 
     /**

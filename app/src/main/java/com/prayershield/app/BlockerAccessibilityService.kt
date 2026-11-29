@@ -15,7 +15,7 @@ class BlockerAccessibilityService : AccessibilityService() {
         if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
 
         if (PrayerManager.isAppBlockedNow(this, packageName)) {
-            blockAndNotify(packageName)
+            blockUserApp(packageName)
             return
         }
 
@@ -24,7 +24,7 @@ class BlockerAccessibilityService : AccessibilityService() {
         val isUninstallDialog = (packageName == "com.android.packageinstaller") ||
                 (packageName == "com.google.android.packageinstaller")
         if (isUninstallDialog && PrayerManager.activeUnprayedWindow(this) != null) {
-            blockAndNotify(packageName)
+            blockWithToast(packageName)
             return
         }
 
@@ -33,20 +33,23 @@ class BlockerAccessibilityService : AccessibilityService() {
         // isn't reachable either. Off by default since it blocks all Settings access, not just that screen.
         val isSettingsApp = packageName == "com.android.settings"
         if (isSettingsApp && PrayerManager.isProtectSettingsEnabled(this) && PrayerManager.activeUnprayedWindow(this) != null) {
-            blockAndNotify(packageName)
+            blockWithToast(packageName)
             return
         }
     }
 
-    private fun blockAndNotify(packageName: String) {
+    /** Only apps the user put on their own block list get the full unlock screen. */
+    private fun blockUserApp(packageName: String) {
         performGlobalAction(GLOBAL_ACTION_HOME)
+        val shown = runCatching {
+            startActivity(PrayToUnlockActivity.intentFor(this, packageName))
+        }.isSuccess
+        if (!shown) blockWithToast(packageName)
+    }
 
-        val prayer = PrayerManager.activeUnprayedWindow(this)
-        // During a prayer window the app is replaced by the unlock screen, not a toast.
-        if (prayer != null) {
-            runCatching { startActivity(PrayToUnlockActivity.intentFor(this, packageName)) }
-            return
-        }
+    /** Uninstall dialogs and Settings keep the old toast; they are not the user's own apps. */
+    private fun blockWithToast(packageName: String) {
+        performGlobalAction(GLOBAL_ACTION_HOME)
 
         val now = System.currentTimeMillis()
         if (packageName != lastToastPackage || now - lastToastTime > 3000) {
