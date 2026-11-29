@@ -130,6 +130,13 @@ fun PrayersTab(onRequestLocation: () -> Unit) {
     val context = LocalContext.current
     var streak by remember { mutableIntStateOf(PrayerManager.getCurrentStreak(context)) }
     var activePrayer by remember { mutableStateOf(PrayerManager.activeUnprayedWindow(context)) }
+    var showStreakSheet by remember { mutableStateOf(false) }
+
+    // Award freezes and protect a missed day once per open, not in a background job.
+    LaunchedEffect(Unit) {
+        PrayerManager.syncStreak(context)
+        streak = PrayerManager.getCurrentStreak(context)
+    }
     
     val doneToday = PrayerManager.PRAYERS.count { PrayerManager.isPrayed(context, it) }
     val allDone = doneToday == PrayerManager.PRAYERS.size
@@ -149,7 +156,11 @@ fun PrayersTab(onRequestLocation: () -> Unit) {
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(scrollState).padding(horizontal = 20.dp, vertical = 16.dp)
     ) {
-        DashboardHeader(streak = streak, userName = PrayerManager.getUserName(context))
+        DashboardHeader(
+            streak = streak,
+            userName = PrayerManager.getUserName(context),
+            onStreakClick = { showStreakSheet = true }
+        )
 
         Spacer(Modifier.height(20.dp))
 
@@ -171,6 +182,7 @@ fun PrayersTab(onRequestLocation: () -> Unit) {
             ) {
                 rowPrayers.forEach { prayer ->
                     PrayerCard(prayer, activePrayer, Modifier.weight(1f)) {
+                        PrayerManager.syncStreak(context)
                         streak = PrayerManager.getCurrentStreak(context)
                         activePrayer = PrayerManager.activeUnprayedWindow(context)
                         PrayerWidgetProvider.refreshAll(context)
@@ -208,10 +220,14 @@ fun PrayersTab(onRequestLocation: () -> Unit) {
             }
         }
     }
+
+    if (showStreakSheet) {
+        StreakSheet(onDismiss = { showStreakSheet = false })
+    }
 }
 
 @Composable
-fun DashboardHeader(streak: Int, userName: String) {
+fun DashboardHeader(streak: Int, userName: String, onStreakClick: () -> Unit = {}) {
     val greeting = remember {
         when (Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) {
             in 4..11 -> "Good morning,"
@@ -245,7 +261,13 @@ fun DashboardHeader(streak: Int, userName: String) {
                 )
             }
             Spacer(Modifier.width(if (compact) 8.dp else 12.dp))
-            Surface(shape = RoundedCornerShape(50), color = pillColor) {
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = pillColor,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .clickable { onStreakClick() }
+            ) {
                 Row(
                     modifier = Modifier.padding(
                         horizontal = if (compact) 11.dp else 14.dp,

@@ -97,6 +97,7 @@ object PrayerManager {
         
         prefs(context).edit { putString("prayed_date_$prayer", targetDate) }
         recordDayCompletionIfNeeded(context, targetDate)
+        syncStreak(context)
     }
 
     fun allPrayedToday(context: Context): Boolean {
@@ -114,30 +115,102 @@ object PrayerManager {
         prefs(context).edit { putStringSet("completed_dates", completed) }
     }
 
+    // ---- Streak rewards -------------------------------------------------
+
+    private const val COMPLETED_DATES = "completed_dates"
+    private const val FROZEN_DATES = "frozen_dates"
+    private const val FREEZES_EARNED = "freezes_earned"
+    private const val DAYS_PER_FREEZE = 7
+    const val MAX_FREEZES = 2
+
+    private val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+
+    fun getCompletedDates(context: Context): Set<String> =
+        prefs(context).getStringSet(COMPLETED_DATES, emptySet()) ?: emptySet()
+
+    fun getFrozenDates(context: Context): Set<String> =
+        prefs(context).getStringSet(FROZEN_DATES, emptySet()) ?: emptySet()
+
+    /** Days that keep the chain alive: fully prayed, or covered by a freeze. */
+    private fun keptDates(context: Context): Set<String> =
+        HashSet(getCompletedDates(context)).apply { addAll(getFrozenDates(context)) }
+
+    fun getFreezesEarned(context: Context): Int = prefs(context).getInt(FREEZES_EARNED, 0)
+
+    fun getAvailableFreezes(context: Context): Int =
+        (getFreezesEarned(context) - getFrozenDates(context).size).coerceIn(0, MAX_FREEZES)
+
+    fun getDaysUntilNextFreeze(context: Context): Int {
+        if (getFreezesEarned(context) >= MAX_FREEZES) return 0
+        return DAYS_PER_FREEZE - (getCompletedDates(context).size % DAYS_PER_FREEZE)
+    }
+
+    /**
+     * Recomputes earned freezes and, when a streak was running into yesterday
+     * and yesterday was missed, spends one freeze to protect it. Called on open
+     * and after marking a prayer; it is the only writer of [FROZEN_DATES].
+     */
+    fun syncStreak(context: Context) {
+        val completed = getCompletedDates(context).size
+        val earned = minOf(MAX_FREEZES, completed / DAYS_PER_FREEZE)
+        if (earned != getFreezesEarned(context)) {
+            prefs(context).edit { putInt(FREEZES_EARNED, earned) }
+        }
+
+        if (completed == 0) return
+        if (getFrozenDates(context).contains(yesterdayKey())) return
+        if (getAvailableFreezes(context) <= 0) return
+
+        val dayBefore = Calendar.getInstance().apply { add(Calendar.DATE, -2) }
+        val streakWasRunning = keptDates(context).contains(dateFormat.format(dayBefore.time))
+        if (!streakWasRunning) return
+
+        val frozen = HashSet(getFrozenDates(context)).apply { add(yesterdayKey()) }
+        prefs(context).edit { putStringSet(FROZEN_DATES, frozen) }
+    }
+
     fun getCurrentStreak(context: Context): Int {
-        val completed = prefs(context).getStringSet("completed_dates", emptySet()) ?: emptySet()
-        val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val kept = keptDates(context)
         val cal = Calendar.getInstance()
         val nowMinutes = currentMinutes()
 
-        // Decide which day to start the backward count from.
-        if (completed.contains(todayKey())) {
-            // Today is done! Start counting from today.
-        } else if (nowMinutes < 4 * 60 && !allPrayedOnDate(context, yesterdayKey())) {
-            // It's early morning and yesterday (e.g. Monday) isn't finished yet.
-            // Don't break the streak! Start counting from the day before yesterday (Sunday).
-            cal.add(Calendar.DATE, -2)
-        } else {
-            // Normal case: today isn't done, start checking from yesterday.
-            cal.add(Calendar.DATE, -1)
+        if (!kept.contains(todayKey())) {
+            if (nowMinutes < 4 * 60 && !kept.contains(yesterdayKey())) {
+                // Early morning grace: yesterday can still be finished.
+                cal.add(Calendar.DATE, -2)
+            } else {
+                cal.add(Calendar.DATE, -1)
+            }
         }
 
         var streak = 0
-        while (completed.contains(fmt.format(cal.time))) {
+        while (kept.contains(dateFormat.format(cal.time))) {
             streak++
             cal.add(Calendar.DATE, -1)
         }
         return streak
+    }
+
+    fun getBestStreak(context: Context): Int {
+        val kept = keptDates(context)
+        if (kept.isEmpty()) return 0
+        val dates = kept.mapNotNull { runCatching { dateFormat.parse(it) }.getOrNull() }.sortedBy { it.time }
+        if (dates.isEmpty()) return 0
+
+        val cal = Calendar.getInstance().apply { time = dates.first() }
+        val end = dates.last().time
+        var run = 0
+        var best = 0
+        while (cal.timeInMillis <= end) {
+            if (kept.contains(dateFormat.format(cal.time))) {
+                run++
+                if (run > best) best = run
+            } else {
+                run = 0
+            }
+            cal.add(Calendar.DATE, 1)
+        }
+        return best
     }
 
     fun isProtectSettingsEnabled(context: Context): Boolean {
