@@ -83,6 +83,8 @@ fun MainContent(
 ) {
     var currentTab by remember { mutableStateOf(DashboardTab.PRAYERS) }
     var showApps by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    var showAiNotice by remember { mutableStateOf(!PrayerManager.hasSeenAiDisclosure(context)) }
     val navColors = NavigationBarItemDefaults.colors(
         selectedIconColor = MaterialTheme.colorScheme.onSurface,
         selectedTextColor = MaterialTheme.colorScheme.onSurface,
@@ -147,6 +149,31 @@ fun MainContent(
             }
         }
     }
+
+    if (showAiNotice) {
+        AlertDialog(
+            onDismissRequest = { },
+            title = {
+                Text("Tips come from an AI", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Text(
+                    "When you finish a guided prayer, the timings of each position — never video, " +
+                        "photos or audio — are sent to an AI service (Groq) so it can write your tips.\n\n" +
+                        "The camera feed is analysed on this phone and never leaves it.",
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    PrayerManager.setSeenAiDisclosure(context)
+                    showAiNotice = false
+                }) {
+                    Text("Got it", fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -155,8 +182,20 @@ fun PrayersTab(onRequestLocation: () -> Unit) {
     var streak by remember { mutableIntStateOf(PrayerManager.getCurrentStreak(context)) }
     var activePrayer by remember { mutableStateOf(PrayerManager.activeUnprayedWindow(context)) }
     var showStreakSheet by remember { mutableStateOf(false) }
+    var showGuidedPrayer by remember { mutableStateOf(false) }
+    val requireGuidedMark = remember { PrayerManager.isGuidedMarkRequired(context) }
+    var guidedPrayerFor by remember { mutableStateOf<String?>(null) }
 
     val scope = rememberCoroutineScope()
+
+    fun refreshAfterMark() {
+        PrayerManager.syncStreak(context)
+        streak = PrayerManager.getCurrentStreak(context)
+        activePrayer = PrayerManager.activeUnprayedWindow(context)
+        PrayerWidgetProvider.refreshAll(context)
+        PrayerGridWidgetProvider.refreshAll(context)
+        scope.launch { StreakApi.autoPublish(context) }
+    }
 
     // Award freezes, protect a missed day and sync the public streak once per open.
     LaunchedEffect(Unit) {
@@ -203,18 +242,48 @@ fun PrayersTab(onRequestLocation: () -> Unit) {
         Spacer(Modifier.height(20.dp))
 
         PrayerManager.PRAYERS.forEach { prayer ->
-            PrayerRow(prayer, activePrayer) {
-                PrayerManager.syncStreak(context)
-                streak = PrayerManager.getCurrentStreak(context)
-                activePrayer = PrayerManager.activeUnprayedWindow(context)
-                PrayerWidgetProvider.refreshAll(context)
-                PrayerGridWidgetProvider.refreshAll(context)
-                scope.launch { StreakApi.autoPublish(context) }
+            PrayerRow(
+                prayer = prayer,
+                activePrayer = activePrayer,
+                requireGuided = requireGuidedMark,
+                onGuidedRequested = { guidedPrayerFor = prayer }
+            ) {
+                refreshAfterMark()
             }
             Spacer(Modifier.height(10.dp))
         }
 
-        Spacer(Modifier.height(28.dp))
+        Spacer(Modifier.height(6.dp))
+
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Guided prayer", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "Time your positions and get three tips.",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                TextButton(onClick = { showGuidedPrayer = true }) {
+                    Text(
+                        "Start",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFFE3C88F)
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(24.dp))
 
         Button(
             onClick = onRequestLocation,
@@ -241,6 +310,22 @@ fun PrayersTab(onRequestLocation: () -> Unit) {
 
     if (showStreakSheet) {
         StreakSheet(onDismiss = { showStreakSheet = false })
+    }
+
+    if (showGuidedPrayer) {
+        GuidedPrayerSheet(onDismiss = { showGuidedPrayer = false })
+    }
+
+    guidedPrayerFor?.let { prayer ->
+        GuidedPrayerSheet(
+            prayer = prayer,
+            onCompleted = {
+                PrayerManager.markPrayed(context, prayer)
+                refreshAfterMark()
+                Toast.makeText(context, "$prayer marked as prayed!", Toast.LENGTH_SHORT).show()
+            },
+            onDismiss = { guidedPrayerFor = null }
+        )
     }
 }
 
@@ -682,6 +767,7 @@ fun ProtectTab(
     var isSafeTimes by remember { mutableStateOf(PrayerManager.isSafeTimesEnabled(context)) }
     var userName by remember { mutableStateOf(PrayerManager.getUserName(context)) }
     var dynamicSky by remember { mutableStateOf(PrayerManager.isDynamicStreakBackgroundEnabled(context)) }
+    var guidedRequired by remember { mutableStateOf(PrayerManager.isGuidedMarkRequired(context)) }
     
     val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
     val adminComp = ComponentName(context, PrayerShieldDeviceAdminReceiver::class.java)
@@ -706,6 +792,15 @@ fun ProtectTab(
             ) {
                 dynamicSky = it
                 PrayerManager.setDynamicStreakBackgroundEnabled(context, it)
+            }
+            Spacer(Modifier.height(16.dp))
+            ToggleRow(
+                "Require Guided Prayer",
+                "A prayer is only marked after a timed guided session.",
+                guidedRequired
+            ) {
+                guidedRequired = it
+                PrayerManager.setGuidedMarkRequired(context, it)
             }
             Spacer(Modifier.height(16.dp))
             Button(

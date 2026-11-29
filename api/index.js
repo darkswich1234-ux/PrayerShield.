@@ -13,7 +13,8 @@
 const HANDLE_RE = /^[a-z0-9-]{3,24}$/;
 const COACH_DAILY_LIMIT = 5;
 const COACH_MAX_TIPS = 3;
-const COACH_ALLOWED_MODELS = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"];
+// Groq retired llama-3.3-70b-versatile and llama-3.1-8b-instant on 2026-08-16.
+const COACH_ALLOWED_MODELS = ["openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b"];
 const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
 const ADMIN_COOKIE = "ps_admin";
 const MAX_NAME = 24;
@@ -386,9 +387,27 @@ function landingPage() {
 /* --------------------------------------------------------------- coaching */
 
 const COACH_SYSTEM_PROMPT =
-  "You coach a Muslim praying salah for focus, steadiness and pace. You only see the timing of " +
-  "posture changes, never images, and you must not claim to judge whether a prayer is valid. " +
-  "Reply with a JSON array of at most 3 strings, each under 20 words. No markdown, no commentary.";
+  "You coach salah pace from measured timings. Never judge whether a prayer is valid. " +
+  "Reply with a JSON array of exactly 3 strings. Each string is one sentence of advice that names " +
+  "a posture, quotes the seconds measured for it, and says what to do — slow down, hold longer, " +
+  "move on sooner. Never restate the numbers as a list, never give generic advice, no markdown. " +
+  "Example: \"Sujud averaged 1s — hold each sujud for at least 3s before rising.\"";
+
+const COACH_REPAIR_PROMPT =
+  "The previous answer read like a list of measurements, not advice. Reply again with a JSON array " +
+  "of exactly 3 sentences. Each must name a posture (qiyam, ruku, sujud or jalsa), quote its " +
+  "measured seconds, and tell the person what to change.";
+
+const ADVICE_WORDS =
+  "hold|slow|speed|pause|steady|extend|shorten|breathe|settle|wait|linger|count|ease|move";
+
+/** Wider than the strictest sunnah reading on purpose: the tips flag outliers, not violations. */
+const PACE_NORMS = {
+  standing: [8, 20],
+  ruku: [4, 12],
+  sujud: [3, 8],
+  jalsa: [2, 6],
+};
 
 async function getSetting(env, key) {
   const row = await env.DB.prepare("SELECT value FROM settings WHERE key = ?").bind(key).first();
@@ -457,32 +476,25 @@ async function coach(request, env) {
     ? configuredModel
     : COACH_ALLOWED_MODELS[0];
 
-  let upstream;
-  try {
-    upstream = await fetch(GROQ_URL, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model,
-        temperature: 0.4,
-        max_tokens: 240,
-        messages: [
-          { role: "system", content: COACH_SYSTEM_PROMPT },
-          { role: "user", content: describeSession(session) },
-        ],
-      }),
-    });
-  } catch {
-    return json({ error: "upstream_unreachable" }, 502);
+  const facts = sessionFacts(session);
+  let tips = [];
+
+  const first = await askForTips(apiKey, model, facts, false);
+  if (first.tips) {
+    tips = first.tips;
+  } else if (first.error === "upstream") {
+    return json({ error: "upstream", status: first.status, detail: first.detail }, 502);
+  } else {
+    return json({ error: first.error || "upstream_unreachable" }, 502);
   }
 
-  if (!upstream.ok) return json({ error: "upstream", status: upstream.status }, 502);
+  // One stricter retry rather than shipping advice that ignores the measurements.
+  if (!isSpecific(tips)) {
+    const second = await askForTips(apiKey, model, facts, true);
+    if (second.tips && isSpecific(second.tips)) tips = second.tips;
+  }
 
-  const payload = await upstream.json();
-  const tips = parseTips(payload?.choices?.[0]?.message?.content);
+  if (tips.length === 0) return json({ error: "no_tips" }, 502);
 
   await env.DB.prepare(
     "INSERT INTO coach_usage (handle, day, calls) VALUES (?, ?, 1) ON CONFLICT(handle, day) DO UPDATE SET calls = calls + 1"
@@ -512,15 +524,105 @@ function sanitizeSession(raw) {
   return clean;
 }
 
-function describeSession(session) {
+/** Turns a session into the concrete numbers the model is required to quote. */
+function sessionFacts(session) {
   const total = session.reduce((sum, entry) => sum + entry.seconds, 0);
-  const lines = session.map(
-    (entry, index) =>
-      `${index + 1}. ${entry.position} for ${entry.seconds}s (detector confidence ${Math.round(
-        entry.confidence * 100
-      )}%)`
+  const grouped = new Map();
+
+  for (const entry of session) {
+    const current = grouped.get(entry.position) || { count: 0, seconds: 0, min: Infinity, max: 0 };
+    current.count += 1;
+    current.seconds += entry.seconds;
+    current.min = Math.min(current.min, entry.seconds);
+    current.max = Math.max(current.max, entry.seconds);
+    grouped.set(entry.position, current);
+  }
+
+  const lines = [];
+  for (const [position, data] of grouped) {
+    const average = Math.round(data.seconds / data.count);
+    const [low, high] = PACE_NORMS[position] || [3, 15];
+    const verdict =
+      average < low
+        ? "shorter than usual"
+        : average > high
+          ? "longer than usual"
+          : "steady";
+    lines.push(
+      `${position}: held ${data.count} time(s), ${data.seconds}s total, average ${average}s ` +
+        `(shortest ${data.min}s, longest ${data.max}s) — ${verdict} against ${low}-${high}s`
+    );
+  }
+
+  const outliers = [];
+  for (const [position, data] of grouped) {
+    const average = Math.round(data.seconds / data.count);
+    const [low, high] = PACE_NORMS[position] || [3, 15];
+    if (average < low) outliers.push(`${position} is too quick`);
+    else if (average > high) outliers.push(`${position} is too long`);
+  }
+
+  const sequence = session.map((entry) => `${entry.position} ${entry.seconds}s`).join(" → ");
+  const confidence = Math.round(
+    (session.reduce((sum, entry) => sum + entry.confidence, 0) / session.length) * 100
   );
-  return `Session of ${total}s across ${session.length} posture changes:\n${lines.join("\n")}`;
+
+  return [
+    `Measured prayer session: ${total}s across ${session.length} posture changes.`,
+    ...lines,
+    `Order: ${sequence}`,
+    `Focus for the advice: ${outliers.length ? outliers.join(", ") : "all postures are in range"}.`,
+    `Detector confidence: ${confidence}%.`,
+  ].join("\n");
+}
+
+/** True when the tips actually quote the measurements instead of talking in generalities. */
+function isSpecific(tips) {
+  if (tips.length < 3) return false;
+  return tips.every(
+    (tip) =>
+      /\d/.test(tip) &&
+      /qiyam|ruku|sujud|jalsa|standing|sitting|posture/i.test(tip) &&
+      new RegExp(ADVICE_WORDS, "i").test(tip) &&
+      // A bare measurement list is not advice.
+      tip.trim().split(/\s+/).length >= 6
+  );
+}
+
+async function askForTips(apiKey, model, facts, repair) {
+  let response;
+  try {
+    response = await fetch(GROQ_URL, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        temperature: repair ? 0.2 : 0.4,
+        max_tokens: 700,
+        // The gpt-oss models are reasoning models; keep the thinking short so the
+        // tokens are spent on the tips themselves.
+        reasoning_effort: "low",
+        messages: [
+          { role: "system", content: repair ? COACH_REPAIR_PROMPT : COACH_SYSTEM_PROMPT },
+          { role: "user", content: facts },
+        ],
+      }),
+    });
+  } catch {
+    return { error: "upstream_unreachable" };
+  }
+
+  if (!response.ok) {
+    const detail = (await response.text().catch(() => "")).slice(0, 200);
+    return { error: "upstream", status: response.status, detail };
+  }
+
+  const payload = await response.json();
+  const message = payload?.choices?.[0]?.message || {};
+  return { tips: parseTips(message.content || message.reasoning || "") };
 }
 
 function parseTips(raw) {

@@ -5,6 +5,7 @@ import android.util.Base64
 import androidx.core.content.edit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -15,6 +16,16 @@ import java.util.Calendar
 import java.util.Locale
 
 data class LeagueEntry(val rank: Int, val name: String, val streak: Int, val week: Int)
+
+/** One posture held during a guided prayer, as the detector saw it. */
+data class CoachStep(val position: String, val seconds: Int, val confidence: Float = 0.9f)
+
+sealed interface CoachResult {
+    data class Tips(val tips: List<String>) : CoachResult
+    data class NotConfigured(val message: String) : CoachResult
+    data class QuotaExceeded(val limit: Int) : CoachResult
+    data class Failed(val message: String) : CoachResult
+}
 
 /**
  * Keeps the public streak in sync with the local one.
@@ -170,6 +181,72 @@ object StreakApi {
                     streak = entry.optInt("streak"),
                     week = entry.optInt("week")
                 )
+            }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    /**
+     * Asks the Worker for coaching on a finished session. Only timings are sent; the
+     * AI key lives on the server, so the worst case here is a "not configured" answer.
+     */
+    suspend fun coach(context: Context, session: List<CoachStep>): CoachResult = withContext(Dispatchers.IO) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val handle = handle(context)
+        val secret = prefs.getString(KEY_SECRET, null) ?: newSecret().also {
+            prefs.edit { putString(KEY_SECRET, it) }
+        }
+
+        val payload = JSONObject().apply {
+            put("handle", handle)
+            put(
+                "session",
+                JSONArray().apply {
+                    session.forEach { step ->
+                        put(
+                            JSONObject().apply {
+                                put("position", step.position)
+                                put("seconds", step.seconds)
+                                put("confidence", step.confidence.toDouble())
+                            }
+                        )
+                    }
+                }
+            )
+        }
+
+        val connection = open("$BASE_URL/v1/coach", "POST").apply {
+            doOutput = true
+            setRequestProperty("content-type", "application/json")
+            setRequestProperty("x-streak-key", secret)
+        }
+
+        try {
+            connection.outputStream.use { it.write(payload.toString().toByteArray()) }
+            val code = connection.responseCode
+            val text = (if (code in 200..299) connection.inputStream else connection.errorStream)
+                ?.bufferedReader()?.use { it.readText() }
+                .orEmpty()
+            val body = runCatching { JSONObject(text) }.getOrNull()
+
+            when {
+                code in 200..299 -> {
+                    val array = body?.optJSONArray("tips")
+                    val tips = buildList {
+                        if (array != null) for (index in 0 until array.length()) {
+                            array.optString(index).takeIf { it.isNotBlank() }?.let { add(it) }
+                        }
+                    }
+                    if (tips.isEmpty()) CoachResult.Failed("No tips came back. Try again.")
+                    else CoachResult.Tips(tips)
+                }
+                code == 503 -> CoachResult.NotConfigured(
+                    body?.optString("message").orEmpty().ifBlank { "Coaching is not set up yet." }
+                )
+                code == 429 -> CoachResult.QuotaExceeded(body?.optInt("limit", 5) ?: 5)
+                code == 403 -> CoachResult.Failed("This league name belongs to another device.")
+                else -> CoachResult.Failed("Coaching is unavailable right now (server said $code).")
             }
         } finally {
             connection.disconnect()

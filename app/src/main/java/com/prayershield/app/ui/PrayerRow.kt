@@ -45,6 +45,8 @@ private val CardNavy = Color(0xFF172A51)
 fun PrayerRow(
     prayer: String,
     activePrayer: String?,
+    requireGuided: Boolean = false,
+    onGuidedRequested: () -> Unit = {},
     onMarked: () -> Unit
 ) {
     val context = LocalContext.current
@@ -66,12 +68,14 @@ fun PrayerRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
             .clickable(enabled = !isPrayed) {
-                if (PrayerManager.canMarkPrayed(context, prayer)) {
+                if (!PrayerManager.canMarkPrayed(context, prayer)) {
+                    Toast.makeText(context, "Not time for $prayer yet.", Toast.LENGTH_SHORT).show()
+                } else if (requireGuided) {
+                    onGuidedRequested()
+                } else {
                     PrayerManager.markPrayed(context, prayer)
                     onMarked()
                     Toast.makeText(context, "$prayer marked as prayed!", Toast.LENGTH_SHORT).show()
-                } else {
-                    Toast.makeText(context, "Not time for $prayer yet.", Toast.LENGTH_SHORT).show()
                 }
             },
         shape = RoundedCornerShape(20.dp),
@@ -137,7 +141,7 @@ fun PrayerRow(
                 Text(
                     text = when {
                         isPrayed -> "Done"
-                        markable -> "Mark"
+                        markable -> if (requireGuided) "Pray" else "Mark"
                         else -> "Later"
                     },
                     fontSize = 14.sp,

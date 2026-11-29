@@ -349,6 +349,27 @@ object PrayerManager {
         prefs(context).edit { putBoolean(DYNAMIC_STREAK_BACKGROUND, enabled) }
     }
 
+    /**
+     * When on, a prayer is only marked through the guided prayer session. It is the
+     * default, and Settings turns it off for anyone who would rather just tap.
+     */
+    fun isGuidedMarkRequired(context: Context): Boolean {
+        return prefs(context).getBoolean("guided_mark_required", true)
+    }
+
+    fun setGuidedMarkRequired(context: Context, required: Boolean) {
+        prefs(context).edit { putBoolean("guided_mark_required", required) }
+    }
+
+    /** Shown once, before the first guided prayer can send anything to the AI. */
+    fun hasSeenAiDisclosure(context: Context): Boolean {
+        return prefs(context).getBoolean("ai_disclosure_seen", false)
+    }
+
+    fun setSeenAiDisclosure(context: Context) {
+        prefs(context).edit { putBoolean("ai_disclosure_seen", true) }
+    }
+
     fun isSafeTimesEnabled(context: Context): Boolean {
         return prefs(context).getBoolean(SAFE_TIMES_ENABLED, false)
     }
