@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
+import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
@@ -145,7 +146,8 @@ fun GuidedPrayerSheet(
         if (session.isEmpty()) return
         lastSession = session
         // With stills turned off nothing but numbers leaves the phone.
-        lastFrames = if (sendStills) frames else emptyList()
+        val outgoing = if (sendStills) frames else emptyList()
+        lastFrames = outgoing
         cameraRunning = false
         manualStarted = false
         // The prayer counts as done once a session has been timed, whatever the server says.
@@ -155,7 +157,7 @@ fun GuidedPrayerSheet(
         }
         sending = true
         scope.launch {
-            result = StreakApi.coach(context, session, frames)
+            result = StreakApi.coach(context, session, outgoing)
             sending = false
         }
     }
@@ -242,8 +244,13 @@ fun GuidedPrayerSheet(
 
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    "Posture detection runs on this phone. A few stills and the timings are sent " +
-                        "when you finish, and nothing is stored.",
+                    if (sendStills) {
+                        "Posture detection runs on this phone. A few stills and the timings are " +
+                            "sent when you finish, and nothing is stored."
+                    } else {
+                        "Posture detection runs on this phone. Only the timings are sent when you " +
+                            "finish, and nothing is stored."
+                    },
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -349,6 +356,9 @@ private fun CameraRunning(
         // Auto-rotate while the session is open, then put the phone back as it was.
         val previousOrientation = activity?.requestedOrientation
         activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR
+        // A prayer lasts longer than the screen timeout; keep the display awake meanwhile.
+        val window = activity?.window
+        window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         controller.cameraSelector =
             if (useBack) CameraSelector.DEFAULT_BACK_CAMERA else CameraSelector.DEFAULT_FRONT_CAMERA
         val executor = Executors.newSingleThreadExecutor()
@@ -363,7 +373,8 @@ private fun CameraRunning(
                 committed
             },
             onFrame = { image ->
-                if (frameCount.get() < MAX_FRAMES) {
+                // No still is even encoded when the setting is off.
+                if (sendStills && frameCount.get() < MAX_FRAMES) {
                     frameCount.incrementAndGet()
                     val posture = pendingPosture.get()
                     handler.post { frames.add(CoachFrame(posture, image)) }
@@ -380,6 +391,7 @@ private fun CameraRunning(
             analyzer.close()
             activity?.requestedOrientation =
                 previousOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
 

@@ -14,10 +14,15 @@ const HANDLE_RE = /^[a-z0-9-]{3,24}$/;
 const COACH_DAILY_LIMIT = 5;
 const COACH_MAX_TIPS = 3;
 // Groq retired llama-3.3-70b-versatile and llama-3.1-8b-instant on 2026-08-16.
-const COACH_ALLOWED_MODELS = ["openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b"];
+const GROQ_MODELS = ["openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b"];
+const GEMINI_MODELS = ["gemini-3.8-flash", "gemini-3.1-flash-lite", "gemini-3.1-pro-preview"];
+const COACH_ALLOWED_MODELS = [...GROQ_MODELS, ...GEMINI_MODELS];
 const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
+// Gemini exposes the same OpenAI request shape, so one builder serves both providers.
+const GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
 // Vision-capable, so the model can look at the stills instead of only the timings.
-const COACH_VISION_MODEL = "qwen/qwen3.8-27b";
+const GROQ_VISION_MODEL = "qwen/qwen3.8-27b";
+const GEMINI_VISION_MODEL = "gemini-3.8-flash";
 const MAX_FRAMES = 2;
 const MAX_FRAME_CHARS = 300_000;
 const ADMIN_COOKIE = "ps_admin";
@@ -409,7 +414,8 @@ const COACH_REPAIR_PROMPT =
   "measured seconds, and tell the person what to change.";
 
 const ADVICE_WORDS =
-  "hold|slow|speed|pause|steady|extend|shorten|breathe|settle|wait|linger|count|ease|move";
+  "hold|slow|speed|pause|steady|extend|shorten|breathe|settle|wait|linger|count|ease|move|" +
+  "straighten|lower|raise|lift|drop|aim|keep|align|square|level|tuck|rest|relax|focus|glance|pace";
 
 /** Wider than the strictest sunnah reading on purpose: the tips flag outliers, not violations. */
 const PACE_NORMS = {
@@ -436,6 +442,18 @@ async function deleteSetting(env, key) {
   await env.DB.prepare("DELETE FROM settings WHERE key = ?").bind(key).run();
 }
 
+/** Which API a model id belongs to. The app only ever picks a model id. */
+function coachProvider(model) {
+  return model.startsWith("gemini-") ? "gemini" : "groq";
+}
+
+async function providerKey(env, provider) {
+  if (provider === "gemini") {
+    return (await getSetting(env, "gemini_api_key")) || env.GEMINI_API_KEY || "";
+  }
+  return (await getSetting(env, "groq_api_key")) || env.GROQ_API_KEY || "";
+}
+
 async function coach(request, env) {
   let body;
   try {
@@ -457,13 +475,22 @@ async function coach(request, env) {
   const session = sanitizeSession(body.session);
   if (!session) return json({ error: "invalid_session" }, 400);
 
+  const configuredModel = await getSetting(env, "coach_model");
+  const model = COACH_ALLOWED_MODELS.includes(configuredModel)
+    ? configuredModel
+    : COACH_ALLOWED_MODELS[0];
+
   // The key lives in the admin settings (or a Worker secret), never in the app.
-  const apiKey = (await getSetting(env, "groq_api_key")) || env.GROQ_API_KEY || "";
+  const provider = coachProvider(model);
+  const apiKey = await providerKey(env, provider);
   if (!apiKey) {
     return json(
       {
         error: "not_configured",
-        message: "Coaching is not set up yet. Add a Groq key at /admin.",
+        message:
+          provider === "gemini"
+            ? "Coaching is not set up yet. Add a Gemini key at /admin."
+            : "Coaching is not set up yet. Add a Groq key at /admin.",
       },
       503
     );
@@ -481,11 +508,6 @@ async function coach(request, env) {
     return json({ error: "quota_exceeded", used, limit, resets: "00:00 UTC" }, 429);
   }
 
-  const configuredModel = await getSetting(env, "coach_model");
-  const model = COACH_ALLOWED_MODELS.includes(configuredModel)
-    ? configuredModel
-    : COACH_ALLOWED_MODELS[0];
-
   const frames = sanitizeFrames(body.frames);
   const facts =
     sessionFacts(session) +
@@ -494,7 +516,8 @@ async function coach(request, env) {
       : "");
 
   // Images need a vision model, whatever the text model is set to.
-  const activeModel = frames.length ? COACH_VISION_MODEL : model;
+  const visionModel = provider === "gemini" ? GEMINI_VISION_MODEL : GROQ_VISION_MODEL;
+  const activeModel = frames.length ? visionModel : model;
   let tips = [];
 
   const first = await askForTips(apiKey, activeModel, facts, frames, false);
@@ -613,17 +636,23 @@ function sessionFacts(session) {
   ].join("\n");
 }
 
-/** True when the tips actually quote the measurements instead of talking in generalities. */
-function isSpecific(tips) {
-  if (tips.length < 3) return false;
-  return tips.every(
-    (tip) =>
-      /\d/.test(tip) &&
-      /qiyam|ruku|sujud|jalsa|standing|sitting|posture/i.test(tip) &&
-      new RegExp(ADVICE_WORDS, "i").test(tip) &&
-      // A bare measurement list is not advice.
-      tip.trim().split(/\s+/).length >= 6
+/** One tip that names a posture, quotes its seconds and says what to change. */
+function quotesTimings(tip) {
+  return (
+    /\d/.test(tip) &&
+    /qiyam|ruku|sujud|jalsa|standing|sitting|posture/i.test(tip) &&
+    new RegExp(ADVICE_WORDS, "i").test(tip) &&
+    // A bare measurement list is not advice.
+    tip.trim().split(/\s+/).length >= 6
   );
+}
+
+/**
+ * Two of the three tips have to quote the measured seconds; the third may be a
+ * plain suggestion. Requiring all three dropped good answers over one vague line.
+ */
+function isSpecific(tips) {
+  return tips.filter(quotesTimings).length >= 2;
 }
 
 function sanitizeFrames(raw) {
@@ -642,9 +671,10 @@ function sanitizeFrames(raw) {
 }
 
 async function askForTips(apiKey, model, facts, frames, repair) {
+  const isGemini = coachProvider(model) === "gemini";
   let response;
   try {
-    response = await fetch(GROQ_URL, {
+    response = await fetch(isGemini ? GEMINI_URL : GROQ_URL, {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -654,8 +684,9 @@ async function askForTips(apiKey, model, facts, frames, repair) {
         model,
         temperature: repair ? 0.2 : 0.4,
         // Vision answers run longer; the earlier 700 cut the JSON off mid-string.
-        max_tokens: frames.length ? 1400 : 700,
-        // The gpt-oss models are reasoning models; keep the thinking short so the
+        // Gemini spends part of this budget thinking, so give it more room.
+        max_tokens: isGemini ? 1600 : frames.length ? 1400 : 700,
+        // Both providers reason before answering; keep the thinking short so the
         // tokens are spent on the tips themselves.
         reasoning_effort: "low",
         messages: [
@@ -789,18 +820,23 @@ async function adminRoutes(request, env, url) {
     const form = await request.formData();
     const groqKey = String(form.get("groq_key") || "").trim();
     const clearKey = form.get("clear_key") === "on";
+    const geminiKey = String(form.get("gemini_key") || "").trim();
+    const clearGemini = form.get("clear_gemini_key") === "on";
     const model = String(form.get("model") || "");
     const limit = clampInt(form.get("daily_limit"));
 
     if (clearKey) await deleteSetting(env, "groq_api_key");
     else if (groqKey) await setSetting(env, "groq_api_key", groqKey);
+    if (clearGemini) await deleteSetting(env, "gemini_api_key");
+    else if (geminiKey) await setSetting(env, "gemini_api_key", geminiKey);
     if (COACH_ALLOWED_MODELS.includes(model)) await setSetting(env, "coach_model", model);
     if (limit >= 1 && limit <= 50) await setSetting(env, "coach_daily_limit", String(limit));
 
     return new Response(null, { status: 303, headers: { location: "/admin?saved=1" } });
   }
 
-  const hasKey = Boolean((await getSetting(env, "groq_api_key")) || env.GROQ_API_KEY);
+  const hasGroq = Boolean((await getSetting(env, "groq_api_key")) || env.GROQ_API_KEY);
+  const hasGemini = Boolean((await getSetting(env, "gemini_api_key")) || env.GEMINI_API_KEY);
   const model = (await getSetting(env, "coach_model")) || COACH_ALLOWED_MODELS[0];
   const limit = clampInt(await getSetting(env, "coach_daily_limit")) || COACH_DAILY_LIMIT;
   const usage = await env.DB.prepare(
@@ -809,7 +845,8 @@ async function adminRoutes(request, env, url) {
 
   return html(
     adminPage({
-      hasKey,
+      hasGroq,
+      hasGemini,
       model,
       limit,
       saved: url.searchParams.has("saved"),
@@ -837,16 +874,20 @@ function loginPage(message) {
 </main></body></html>`;
 }
 
-function adminPage({ hasKey, model, limit, saved, usage }) {
+function adminPage({ hasGroq, hasGemini, model, limit, saved, usage }) {
   const usageRows = usage
     .map(
       (row) =>
         `<tr><td>${escapeHtml(row.handle)}</td><td>${escapeHtml(row.day)}</td><td>${row.calls}</td></tr>`
     )
     .join("");
-  const modelOptions = COACH_ALLOWED_MODELS.map(
-    (name) => `<option value="${name}"${name === model ? " selected" : ""}>${name}</option>`
-  ).join("");
+  const options = (names) =>
+    names
+      .map((name) => `<option value="${name}"${name === model ? " selected" : ""}>${name}</option>`)
+      .join("");
+  const modelOptions =
+    `<optgroup label="Groq">${options(GROQ_MODELS)}</optgroup>` +
+    `<optgroup label="Gemini">${options(GEMINI_MODELS)}</optgroup>`;
 
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -859,22 +900,33 @@ function adminPage({ hasKey, model, limit, saved, usage }) {
   <h1>Coaching settings</h1>
   <p class="empty">The AI key is stored here and used by the Worker. It never goes into the app.</p>
 
-  <p style="margin-top:16px" class="${hasKey ? "ok" : "warn"}">
-    ${hasKey ? "Groq key configured" : "No Groq key yet — coaching returns not_configured"}
+  <p style="margin-top:16px" class="${hasGroq ? "ok" : "warn"}">
+    ${hasGroq ? "Groq key configured" : "No Groq key yet — Groq models return not_configured"}
     ${saved ? " · saved" : ""}
+  </p>
+  <p class="${hasGemini ? "ok" : "warn"}">
+    ${hasGemini ? "Gemini key configured" : "No Gemini key yet — Gemini models return not_configured"}
   </p>
 
   <form method="post" action="/admin/settings">
-    <label for="groq_key">Groq API key${hasKey ? " (leave blank to keep the current one)" : ""}</label>
+    <label for="groq_key">Groq API key${hasGroq ? " (leave blank to keep the current one)" : ""}</label>
     <input id="groq_key" name="groq_key" type="password" autocomplete="off" spellcheck="false" placeholder="gsk_…">
+
+    <label for="gemini_key">Gemini API key${hasGemini ? " (leave blank to keep the current one)" : ""}</label>
+    <input id="gemini_key" name="gemini_key" type="password" autocomplete="off" spellcheck="false" placeholder="AIza…">
 
     <label for="model">Model</label>
     <select id="model" name="model">${modelOptions}</select>
+    <p style="font-size:11px;color:#9aa7c0;margin-top:6px;text-align:left">
+      Stills still go to a vision model of the same provider: qwen/qwen3.8-27b on Groq,
+      gemini-3.8-flash on Gemini. Tip shape is unchanged — two of the three must quote the seconds.
+    </p>
 
     <label for="daily_limit">Coaching calls per device per day (1–50)</label>
     <input id="daily_limit" name="daily_limit" type="number" min="1" max="50" value="${limit}">
 
-    <div class="row"><input id="clear_key" name="clear_key" type="checkbox"><label for="clear_key" style="margin:0">Remove the stored key</label></div>
+    <div class="row"><input id="clear_key" name="clear_key" type="checkbox"><label for="clear_key" style="margin:0">Remove the stored Groq key</label></div>
+    <div class="row"><input id="clear_gemini_key" name="clear_gemini_key" type="checkbox"><label for="clear_gemini_key" style="margin:0">Remove the stored Gemini key</label></div>
 
     <input type="submit" value="Save">
   </form>

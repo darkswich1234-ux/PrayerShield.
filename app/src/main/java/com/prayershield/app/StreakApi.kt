@@ -272,6 +272,11 @@ object StreakApi {
                         .ifBlank { "Coaching is busy right now. Try again in a minute." }
                 )
                 code == 403 -> CoachResult.Failed("This league name belongs to another device.")
+                // The model answered, but the server dropped it for not quoting the timings.
+                code == 502 && body?.optString("error") == "no_tips" -> CoachResult.Failed(
+                    "The AI answered without quoting your measured timings, so no tips were " +
+                        "kept. Try again."
+                )
                 else -> CoachResult.Failed("Coaching is unavailable right now (server said $code).")
             }
         } finally {
