@@ -47,6 +47,13 @@
             android:launchMode="singleTask"
             android:theme="@style/Theme.JustPray" />
 
+        <!-- Reachable from the Classic settings on a fresh phone. -->
+        <activity
+            android:name=".ui.BackupActivity"
+            android:exported="false"
+            android:label="Backup"
+            android:theme="@style/Theme.JustPray" />
+
         <service
             android:name=".BlockerAccessibilityService"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"

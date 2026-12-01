@@ -25,6 +25,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -46,6 +47,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.prayershield.app.LeagueEntry
@@ -88,8 +90,11 @@ fun LeagueTab() {
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var millisLeft by remember { mutableLongStateOf(millisUntilReset()) }
+    var reload by remember { mutableStateOf(0) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(reload) {
+        loading = true
+        error = null
         val result = runCatching { StreakApi.leaderboard() }
         loading = false
         result.onSuccess { entries = it }.onFailure { error = it.message ?: "Could not load the race." }
@@ -138,7 +143,7 @@ fun LeagueTab() {
         HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
 
         Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp)) {
-            LeagueNameCard()
+            LeagueNameCard(onNameSaved = { reload++ })
             Spacer(Modifier.height(16.dp))
             Text(
                 "Days kept since Monday decide the race.",
@@ -162,7 +167,7 @@ fun LeagueTab() {
 
                 else -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     entries.forEachIndexed { index, entry ->
-                        LeagueRow(entry, isMe = entry.name == myHandle)
+                        LeagueRow(entry, isMe = entry.handle == myHandle)
                         if (index == PROMOTION_SPOTS - 1 && entries.size > PROMOTION_SPOTS) {
                             PromotionLine()
                         }
@@ -300,13 +305,27 @@ private fun LeagueRow(entry: LeagueEntry, isMe: Boolean) {
             } else {
                 Spacer(Modifier.width(17.dp))
             }
-            Text(
-                entry.name + if (isMe) "  (you)" else "",
-                fontSize = 15.sp,
-                fontWeight = if (isMe) FontWeight.Bold else FontWeight.Normal,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f)
-            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    entry.name + if (isMe) "  (you)" else "",
+                    fontSize = 15.sp,
+                    fontWeight = if (isMe) FontWeight.Bold else FontWeight.Normal,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                // A chosen name always keeps its handle underneath, so nobody can
+                // pass themselves off as another racer.
+                if (entry.handle.isNotBlank() && entry.handle != entry.name) {
+                    Text(
+                        "@${entry.handle}",
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
             Spacer(Modifier.width(8.dp))
             Text(
                 "${entry.week}/7",
@@ -330,10 +349,12 @@ private fun LeagueRow(entry: LeagueEntry, isMe: Boolean) {
  * the calendar stays about days.
  */
 @Composable
-private fun LeagueNameCard() {
+private fun LeagueNameCard(onNameSaved: () -> Unit) {
     val context = LocalContext.current
     val handle = remember { StreakApi.handle(context) }
     val scope = rememberCoroutineScope()
+    var customName by remember { mutableStateOf(StreakApi.leagueName(context)) }
+    var editing by remember { mutableStateOf(false) }
     var paused by remember { mutableStateOf(StreakApi.isPublishingPaused(context)) }
     var confirming by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
@@ -357,6 +378,16 @@ private fun LeagueNameCard() {
                 fontWeight = FontWeight.Bold,
                 color = Gold
             )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                if (customName.isBlank()) {
+                    "Shown on the leaderboard as @$handle."
+                } else {
+                    "Shown on the leaderboard as \"$customName\"."
+                },
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             Spacer(Modifier.height(6.dp))
             Text(
                 if (paused) {
@@ -373,6 +404,14 @@ private fun LeagueNameCard() {
                 Text(it, fontSize = 12.sp, color = Sage)
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(enabled = !busy, onClick = { editing = true }) {
+                    Text(
+                        "Change name",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 TextButton(
                     enabled = !busy,
                     onClick = {
@@ -384,6 +423,7 @@ private fun LeagueNameCard() {
                                 result.onSuccess {
                                     paused = false
                                     note = "Back in the leaderboard."
+                                    onNameSaved()
                                 }.onFailure { note = it.message ?: "Could not publish." }
                             }
                         } else {
@@ -400,6 +440,76 @@ private fun LeagueNameCard() {
                 }
             }
         }
+    }
+
+    if (editing) {
+        var draft by remember { mutableStateOf(customName) }
+        AlertDialog(
+            onDismissRequest = { editing = false },
+            title = {
+                Text("Leaderboard name", fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Column {
+                    Text(
+                        "The name people see in this week's race. Your @$handle stays " +
+                            "under it, so nobody can answer for you.",
+                        fontSize = 13.sp
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = {
+                            if (it.length <= StreakApi.MAX_LEAGUE_NAME) draft = it
+                        },
+                        singleLine = true,
+                        label = { Text("Name") },
+                        placeholder = { Text("@$handle", fontSize = 14.sp) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Up to ${StreakApi.MAX_LEAGUE_NAME} letters, numbers, spaces and " +
+                            ". _ ' -. Use a nickname rather than your full name: anyone with " +
+                            "the leaderboard link can see it. Leave it empty to use @$handle.",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        StreakApi.setLeagueName(context, draft)
+                        customName = StreakApi.leagueName(context)
+                        editing = false
+                        note = null
+                        if (paused) {
+                            note = "Saved. Publishing is off, so it will show when you publish again."
+                        } else {
+                            scope.launch {
+                                busy = true
+                                val result = runCatching { StreakApi.syncNow(context) }
+                                busy = false
+                                result.onSuccess {
+                                    note = "Leaderboard name saved."
+                                    onNameSaved()
+                                }.onFailure {
+                                    note = "Saved; it will show after the next update."
+                                }
+                            }
+                        }
+                    }
+                ) {
+                    Text("Save", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editing = false }) {
+                    Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        )
     }
 
     if (confirming) {

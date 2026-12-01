@@ -317,6 +317,7 @@ const STYLES = `
   li { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid rgba(248,246,241,.07); font-size: 14px; }
   li .rank { width: 26px; color: #e3c88f; font-weight: 700; }
   li .who { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  li .handle { display: block; font-size: 11px; color: #9aa7c0; font-weight: 400; }
   li .pts { color: #8fa596; font-weight: 700; }
 `;
 
@@ -344,12 +345,17 @@ function streakPage(view) {
 
 function leaderboardPage(payload) {
   const rows = payload.entries
-    .map(
-      (entry) =>
-        `<li><span class="rank">${entry.rank}</span><span class="who">${escapeHtml(
-          entry.name
-        )}</span><span class="pts">${entry.week}/7</span></li>`
-    )
+    .map((entry) => {
+      // A chosen name can be copied by anyone; the immutable handle underneath it
+      // is what tells two racers with the same name apart on this public page too.
+      const handle =
+        entry.handle && entry.handle !== entry.name
+          ? `<span class="handle">@${escapeHtml(entry.handle)}</span>`
+          : "";
+      return `<li><span class="rank">${entry.rank}</span><span class="who">${escapeHtml(
+        entry.name
+      )}${handle}</span><span class="pts">${entry.week}/7</span></li>`;
+    })
     .join("");
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">

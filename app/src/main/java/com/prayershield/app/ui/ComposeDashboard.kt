@@ -10,8 +10,11 @@ import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.provider.Settings
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -40,14 +43,20 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.prayershield.app.*
 import com.prayershield.app.ui.theme.PrayerShieldTheme
+import java.text.SimpleDateFormat
 import java.util.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun ComposeDashboard(
@@ -159,8 +168,9 @@ fun MainContent(
             text = {
                 Text(
                     "When you finish a guided prayer, a few still frames of you praying and the " +
-                        "timings of each position are sent to an AI service (Groq) so it can check your " +
-                        "posture and write your tips. No audio is recorded and nothing is stored.\n\n" +
+                        "timings of each position are sent to an AI service (Groq or Google Gemini, " +
+                        "whichever this server is set to) so it can check your posture and write your " +
+                        "tips. No audio is recorded and nothing is stored.\n\n" +
                         "Posture detection itself runs on this phone; guided prayer can be turned off " +
                         "in Settings.",
                     fontSize = 13.sp
@@ -187,6 +197,14 @@ fun PrayersTab(onRequestLocation: () -> Unit) {
     var showGuidedPrayer by remember { mutableStateOf(false) }
     val requireGuidedMark = remember { PrayerManager.isGuidedMarkRequired(context) }
     var guidedPrayerFor by remember { mutableStateOf<String?>(null) }
+
+    // Automatic times cannot run in the background without "Allow all the time",
+    // and the grant is given in Android Settings, so check again on every resume.
+    var locationStuck by remember { mutableStateOf(PrayerManager.isAutoLocationStuck(context)) }
+    LifecycleResumeEffect(Unit) {
+        locationStuck = PrayerManager.isAutoLocationStuck(context)
+        onPauseOrDispose { }
+    }
 
     val scope = rememberCoroutineScope()
 
@@ -242,6 +260,14 @@ fun PrayersTab(onRequestLocation: () -> Unit) {
         )
 
         Spacer(Modifier.height(20.dp))
+
+        if (locationStuck) {
+            LocationWarningCard(
+                onAllowAllTheTime = { openAppLocationSettings(context) },
+                onUpdateNow = onRequestLocation
+            )
+            Spacer(Modifier.height(12.dp))
+        }
 
         PrayerManager.PRAYERS.forEach { prayer ->
             PrayerRow(
@@ -774,6 +800,11 @@ fun ProtectTab(
     var guidedRequired by remember { mutableStateOf(PrayerManager.isGuidedMarkRequired(context)) }
     var sendStills by remember { mutableStateOf(PrayerManager.sendStillsToAi(context)) }
     var skipFajr by remember { mutableStateOf(PrayerManager.isFajrSkipped(context)) }
+    var backgroundLocationOk by remember { mutableStateOf(PrayerManager.hasBackgroundLocation(context)) }
+    LifecycleResumeEffect(Unit) {
+        backgroundLocationOk = PrayerManager.hasBackgroundLocation(context)
+        onPauseOrDispose { }
+    }
     
     val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
     val adminComp = ComponentName(context, PrayerShieldDeviceAdminReceiver::class.java)
@@ -956,6 +987,21 @@ fun ProtectTab(
                 isAutoLocation = it
                 PrayerManager.setAutoLocationEnabled(context, it)
             }
+            if (isAutoLocation && !backgroundLocationOk) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Paused: the app only has location while it is open, so the times may be " +
+                        "stale. It needs Location set to \"Allow all the time\".",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.error
+                )
+                TextButton(
+                    onClick = { openAppLocationSettings(context) },
+                    contentPadding = PaddingValues(0.dp)
+                ) {
+                    Text("Open location settings", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
         }
 
         Spacer(Modifier.height(32.dp))
@@ -987,9 +1033,15 @@ fun ProtectTab(
         }
 
         Spacer(Modifier.height(32.dp))
-        
+        Text("Backup", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(12.dp))
+
+        BackupSettingsCard()
+
+        Spacer(Modifier.height(32.dp))
+
         Button(
-            onClick = { 
+            onClick = {
                 PrayerManager.resetToday(context)
                 PrayerWidgetProvider.refreshAll(context)
                 PrayerGridWidgetProvider.refreshAll(context)
@@ -1073,6 +1125,313 @@ fun ToggleRow(title: String, desc: String, checked: Boolean, onCheckedChange: (B
             Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+/** Sits above the prayer list when automatic times cannot run in the background. */
+@Composable
+fun LocationWarningCard(onAllowAllTheTime: () -> Unit, onUpdateNow: () -> Unit) {
+    val context = LocalContext.current
+    val updatedAt = remember { PrayerManager.getPrayerTimesUpdatedAt(context) }
+    val lastUpdate = if (updatedAt > 0L) {
+        "Last updated " + SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()).format(Date(updatedAt)) + "."
+    } else {
+        "No time has come from a location fix yet."
+    }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.errorContainer,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+            Text(
+                "Prayer times may be stale",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onErrorContainer
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Automatic updates need location set to \"Allow all the time\". Right now they " +
+                    "only run while the app is open. $lastUpdate",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f)
+            )
+            Spacer(Modifier.height(4.dp))
+            Row {
+                TextButton(onClick = onAllowAllTheTime, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                    Text(
+                        "Allow all the time",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                }
+                TextButton(onClick = onUpdateNow, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                    Text(
+                        "Update now",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun openAppLocationSettings(context: Context) {
+    context.startActivity(
+        Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", context.packageName, null)
+        )
+    )
+}
+
+/** Export and import of everything the app keeps, protected by a passphrase. */
+@Composable
+internal fun BackupSettingsCard(onRestored: (() -> Unit)? = null) {
+    val context = LocalContext.current
+    BackupSettingsCard(
+        onRestored = onRestored,
+        importBackup = { uri, pass -> DataBackup.import(context, uri, pass) }
+    )
+}
+
+/**
+ * The same card with the restore action injected, so the import confirmation can
+ * be driven by a test without writing over the phone's real preferences.
+ */
+@Composable
+internal fun BackupSettingsCard(
+    onRestored: (() -> Unit)?,
+    importBackup: (Uri, String) -> Int
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var showDialog by remember { mutableStateOf(false) }
+    var importing by remember { mutableStateOf(false) }
+    var passphrase by remember { mutableStateOf("") }
+    var pendingImport by remember { mutableStateOf<Pair<Uri, String>?>(null) }
+    // Key derivation takes a moment on purpose, so the buttons say something is
+    // happening instead of letting a second tap start another file.
+    var working by remember { mutableStateOf(false) }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument(DataBackup.FILE_MIME)
+    ) { uri ->
+        if (uri == null) {
+            passphrase = ""
+            return@rememberLauncherForActivityResult
+        }
+        val pass = passphrase
+        passphrase = ""
+        scope.launch {
+            working = true
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching { DataBackup.export(context, uri, pass) }
+            }
+            withContext(Dispatchers.Main) {
+                working = false
+                val message = outcome.fold(
+                    onSuccess = { "Encrypted backup saved ($it settings)" },
+                    onFailure = { "Export failed: ${it.message ?: "unknown error"}" }
+                )
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) {
+            passphrase = ""
+            return@rememberLauncherForActivityResult
+        }
+        // Hold the file until the confirmation below says yes.
+        pendingImport = uri to passphrase
+        passphrase = ""
+    }
+
+    fun runImport(uri: Uri, pass: String) {
+        scope.launch {
+            working = true
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching { importBackup(uri, pass) }
+            }
+            withContext(Dispatchers.Main) {
+                working = false
+                outcome.onSuccess { restored ->
+                    Toast.makeText(context, "Restored $restored settings", Toast.LENGTH_LONG).show()
+                    // Every screen reads the new values from a fresh start. A host that
+                    // also has to change UI style can replace the whole activity.
+                    if (onRestored != null) onRestored()
+                    else (context as? android.app.Activity)?.recreate()
+                }.onFailure { error ->
+                    val message = when (error) {
+                        is DataBackup.WrongPassphrase ->
+                            "Wrong passphrase, or the file is damaged - nothing was changed"
+                        is DataBackup.NotABackup -> "That file is not a Prayer Shield backup"
+                        else -> "Import failed: ${error.message ?: "unknown error"}"
+                    }
+                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    SettingsCard {
+        Text("Move your data", fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "History, blocked apps, prayer times, Safe Times and the league identity go into " +
+                "one password-protected file. Android backups skip all of it, so this file is " +
+                "the only copy you can move to a new phone yourself.",
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = { importing = false; showDialog = true },
+                modifier = Modifier.weight(1f),
+                enabled = !working,
+                shape = RoundedCornerShape(12.dp)
+            ) { Text("Export", fontSize = 13.sp) }
+            Button(
+                onClick = { importing = true; showDialog = true },
+                modifier = Modifier.weight(1f),
+                enabled = !working,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            ) { Text("Import", fontSize = 13.sp) }
+        }
+        if (working) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Working on the encrypted file...",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Keep the passphrase somewhere safe. Without it the file cannot be opened, and " +
+                "nobody can recover it for you.",
+            fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+
+    if (showDialog) {
+        var pass by remember { mutableStateOf("") }
+        var again by remember { mutableStateOf("") }
+        var error by remember { mutableStateOf<String?>(null) }
+
+        AlertDialog(
+            onDismissRequest = { showDialog = false },
+            title = { Text(if (importing) "Import from a backup" else "Export a backup") },
+            text = {
+                Column {
+                    Text(
+                        if (importing) {
+                            "Enter the passphrase you used when you exported this file. Nothing " +
+                                "on the phone changes unless it decrypts."
+                        } else {
+                            "Choose a passphrase of at least ${DataBackup.MIN_PASSPHRASE} characters. " +
+                                "It is the only way to open the file again."
+                        },
+                        fontSize = 13.sp
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = pass,
+                        onValueChange = { pass = it; error = null },
+                        label = { Text("Passphrase") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (!importing) {
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = again,
+                            onValueChange = { again = it; error = null },
+                            label = { Text("Repeat passphrase") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    error?.let {
+                        Spacer(Modifier.height(8.dp))
+                        Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    when {
+                        pass.length < DataBackup.MIN_PASSPHRASE ->
+                            error = "Use at least ${DataBackup.MIN_PASSPHRASE} characters"
+                        !importing && pass != again -> error = "The passphrases do not match"
+                        else -> {
+                            passphrase = pass
+                            showDialog = false
+                            if (importing) importLauncher.launch(arrayOf("*/*"))
+                            else exportLauncher.launch(DataBackup.suggestedName())
+                        }
+                    }
+                }) {
+                    Text(if (importing) "Choose file" else "Save file")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    // The last gate before the file replaces anything: importing clears every
+    // preference first, so this is the only place the old data can still win.
+    pendingImport?.let { (uri, pass) ->
+        AlertDialog(
+            onDismissRequest = { pendingImport = null },
+            title = {
+                Text("Replace everything on this phone?", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Text(
+                    "Import takes over the whole phone: your prayer history, streak, " +
+                        "blocked apps, prayer times, Safe Times, settings and league identity " +
+                        "are replaced by the backup's contents. What is on the phone now is " +
+                        "deleted and cannot be recovered unless you exported it first.",
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingImport = null
+                    runImport(uri, pass)
+                }) {
+                    Text(
+                        "Replace my data",
+                        color = MaterialTheme.colorScheme.error,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingImport = null }) { Text("Cancel") }
+            }
+        )
     }
 }
 

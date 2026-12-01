@@ -16,6 +16,12 @@ class LocationUpdateWorker(context: Context, params: WorkerParameters) : Worker(
             return Result.success()
         }
 
+        // "While using the app" cannot answer a background read, and retrying will
+        // not change that. The app asks for the grant on its next open instead.
+        if (!PrayerManager.hasBackgroundLocation(applicationContext)) {
+            return Result.success()
+        }
+
         val hasFine = ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         val hasCoarse = ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
@@ -39,6 +45,7 @@ class LocationUpdateWorker(context: Context, params: WorkerParameters) : Worker(
             for ((prayer, minutes) in times) {
                 PrayerManager.setPrayerTimeMinutes(applicationContext, prayer, minutes)
             }
+            PrayerManager.markPrayerTimesUpdated(applicationContext)
             PrayerManager.notifyPrayerTimesChanged(applicationContext)
             return Result.success()
         }

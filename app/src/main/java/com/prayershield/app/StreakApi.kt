@@ -15,7 +15,13 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 
-data class LeagueEntry(val rank: Int, val name: String, val streak: Int, val week: Int)
+data class LeagueEntry(
+    val rank: Int,
+    val name: String,
+    val streak: Int,
+    val week: Int,
+    val handle: String = ""
+)
 
 /** One posture held during a guided prayer, as the detector saw it. */
 data class CoachStep(val position: String, val seconds: Int, val confidence: Float = 0.9f)
@@ -49,6 +55,8 @@ object StreakApi {
     private const val TIMEOUT_MS = 12_000
     private const val PUBLISH_GAP_MS = 10 * 60 * 1000L
     private const val ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
+    private const val KEY_LEAGUE_NAME = "league_name"
+    const val MAX_LEAGUE_NAME = 24
 
     private val random = SecureRandom()
 
@@ -67,6 +75,39 @@ object StreakApi {
     }
 
     fun publicUrl(context: Context): String = pageUrl(handle(context))
+
+    /** The optional name the user picked for the leaderboard; empty means the handle. */
+    fun leagueName(context: Context): String =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_LEAGUE_NAME, null)
+            ?.trim()
+            .orEmpty()
+
+    /** Saves the leaderboard name, or clears it back to the handle when blank. */
+    fun setLeagueName(context: Context, name: String) {
+        val cleaned = sanitizeLeagueName(name)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
+            if (cleaned.isEmpty()) remove(KEY_LEAGUE_NAME) else putString(KEY_LEAGUE_NAME, cleaned)
+        }
+    }
+
+    /**
+     * Same character set the Worker accepts, applied before saving so the name
+     * the dialog shows is exactly the name the leaderboard will show.
+     */
+    fun sanitizeLeagueName(raw: String): String {
+        val cleaned = raw.trim()
+            .replace(Regex("[^\\p{L}\\p{N} ._'-]"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(MAX_LEAGUE_NAME)
+            .trim()
+        // Punctuation alone is not a name; let it fall back to the handle.
+        return if (cleaned.any { it.isLetterOrDigit() }) cleaned else ""
+    }
+
+    /** What the leaderboard shows: the chosen name, otherwise the random handle. */
+    fun displayName(context: Context): String = leagueName(context).ifBlank { handle(context) }
 
     /**
      * Publishes in the background, throttled. Failures are swallowed on purpose:
@@ -128,7 +169,16 @@ object StreakApi {
         url
     }
 
-    fun publish(context: Context): String {
+    /** Publishes right now, even if the background throttle is still running. */
+    suspend fun syncNow(context: Context): String = withContext(Dispatchers.IO) {
+        val url = publish(context, throwOnThrottle = true)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
+            putLong(KEY_LAST_PUBLISH, System.currentTimeMillis())
+        }
+        url
+    }
+
+    fun publish(context: Context, throwOnThrottle: Boolean = false): String {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val handle = handle(context)
         val secret = prefs.getString(KEY_SECRET, null) ?: newSecret().also {
@@ -136,8 +186,10 @@ object StreakApi {
         }
 
         val body = JSONObject().apply {
-            // The public identity is the generated handle, never the user's name.
-            put("name", handle)
+            // The public identity is the leaderboard name the user picked, or the
+            // generated handle by default. The real name never goes out unless the
+            // user typed it into that field.
+            put("name", displayName(context))
             put("streak", PrayerManager.getCurrentStreak(context))
             put("best", PrayerManager.getBestStreak(context))
             put("days", PrayerManager.getCompletedDates(context).size)
@@ -161,7 +213,13 @@ object StreakApi {
             when (val code = connection.responseCode) {
                 in 200..299 -> pageUrl(handle)
                 // Published moments ago; the stored snapshot is already current.
-                429 -> pageUrl(handle)
+                // A name change wants to know it did not land yet, so the screen can
+                // say it will appear at the next update instead of claiming success.
+                429 -> if (throwOnThrottle) {
+                    throw IOException("The leaderboard updated a moment ago.")
+                } else {
+                    pageUrl(handle)
+                }
                 403 -> throw IOException("This league name belongs to another device.")
                 else -> throw IOException("Could not publish (server said $code).")
             }
@@ -182,7 +240,8 @@ object StreakApi {
                     rank = entry.optInt("rank", index + 1),
                     name = entry.optString("name", "—"),
                     streak = entry.optInt("streak"),
-                    week = entry.optInt("week")
+                    week = entry.optInt("week"),
+                    handle = entry.optString("handle", "")
                 )
             }
         } finally {

@@ -33,6 +33,7 @@ import androidx.core.view.WindowInsetsCompat
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.progressindicator.CircularProgressIndicator
+import com.prayershield.app.ui.BackupActivity
 import com.prayershield.app.ui.ComposeDashboard
 import java.text.SimpleDateFormat
 import java.util.*
@@ -281,6 +282,12 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnSwitchToCompose).setOnClickListener {
             PrayerManager.setUiStyle(this, "SleepShield")
             recreate()
+        }
+
+        // A fresh phone starts in the Classic layout, so the way to move data
+        // into it has to be here as well as in the new dashboard's Settings.
+        findViewById<Button>(R.id.btnBackup).setOnClickListener {
+            startActivity(Intent(this, BackupActivity::class.java))
         }
 
         val checkboxSafeTimes = findViewById<CheckBox>(R.id.checkboxSafeTimes)
@@ -599,19 +606,72 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun applyLocation(location: Location) {
+    private fun applyLocation(location: Location, announce: Boolean = true) {
         val times = PrayerTimeCalculator.calculateTodayMinutes(location.latitude, location.longitude)
         for ((prayer, minutes) in times) {
             PrayerManager.setPrayerTimeMinutes(this, prayer, minutes)
             prayerTimeButtons[prayer]?.text = minutesToLabel(minutes)
         }
+        PrayerManager.markPrayerTimesUpdated(this)
         PrayerManager.notifyPrayerTimesChanged(this)
         refreshAll()
-        Toast.makeText(
-            this,
-            getString(R.string.location_success),
-            Toast.LENGTH_LONG
-        ).show()
+        if (announce) {
+            Toast.makeText(
+                this,
+                getString(R.string.location_success),
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    // ---------- Keeping automatic times honest ----------
+
+    /**
+     * Recomputes the times from the last known fix whenever a newer one exists, so
+     * opening the app in a new place never leaves the old city's times on screen.
+     */
+    private fun refreshTimesIfMoved() {
+        if (!PrayerManager.isAutoLocationEnabled(this)) return
+        val hasFine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!hasFine && !hasCoarse) return
+
+        val manager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        val newest = manager.getProviders(true)
+            .mapNotNull { provider -> runCatching { manager.getLastKnownLocation(provider) }.getOrNull() }
+            .maxByOrNull { it.time }
+            ?: return
+        // The same fix is already in the stored times; nothing to do.
+        if (newest.time <= PrayerManager.getPrayerTimesUpdatedAt(this)) return
+        applyLocation(newest, announce = false)
+    }
+
+    /**
+     * Background updates need location "all the time", and Android only grants that
+     * from Settings. Ask once a day instead of letting the times quietly rot.
+     */
+    private fun promptForBackgroundLocation() {
+        if (!PrayerManager.shouldPromptBackgroundLocation(this)) return
+        PrayerManager.markBackgroundLocationPrompted(this)
+        AlertDialog.Builder(this)
+            .setTitle("Automatic prayer times are paused")
+            .setMessage(
+                "Times update in the background, but this phone only lets the app read " +
+                    "location while it is open. Until that changes the times stay as they are " +
+                    "and may be stale.\n\nSet Location to \"Allow all the time\" for Prayer Shield."
+            )
+            .setPositiveButton("Open settings") { _, _ -> openAppSettings() }
+            .setNegativeButton("Not now", null)
+            .show()
+    }
+
+    private fun openAppSettings() {
+        startActivity(
+            Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", packageName, null)
+            )
+        )
     }
 
     override fun onRequestPermissionsResult(
@@ -627,6 +687,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        promptForBackgroundLocation()
+        refreshTimesIfMoved()
         if (PrayerManager.getUiStyle(this) == "Classic") {
             refreshAll()
         }

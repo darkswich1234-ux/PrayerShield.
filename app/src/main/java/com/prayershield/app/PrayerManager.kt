@@ -25,6 +25,8 @@ object PrayerManager {
     const val SILENT_REMINDER_CHANNEL = "prayer_reminders_silent"
     const val SETUP_CHANNEL = "blocking_setup"
     private const val BLOCKER_PROMPT_DATE = "blocker_prompt_date"
+    private const val TIMES_UPDATED_AT = "prayer_times_updated_at"
+    private const val LOCATION_PROMPT_DATE = "location_prompt_date"
     val PRAYERS = listOf("Fajr", "Dhuhr", "Asr", "Maghrib", "Isha")
 
     // Default times in "minutes since midnight"
@@ -68,6 +70,38 @@ object PrayerManager {
 
     fun setPrayerTimeMinutes(context: Context, prayer: String, minutes: Int) {
         prefs(context).edit { putInt("time_$prayer", minutes) }
+    }
+
+    /**
+     * The six-hourly update runs in the background, and Android only allows that
+     * with "Allow all the time" location. With "While using the app" the worker
+     * cannot read a fix at all, so the app has to say so instead of keeping the
+     * old times without a word.
+     */
+    fun hasBackgroundLocation(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return true
+        return ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    /** True when automatic times are switched on but cannot run in the background. */
+    fun isAutoLocationStuck(context: Context): Boolean =
+        isAutoLocationEnabled(context) && !hasBackgroundLocation(context)
+
+    /** When the times last came from a location fix; 0 when that has never happened. */
+    fun getPrayerTimesUpdatedAt(context: Context): Long = prefs(context).getLong(TIMES_UPDATED_AT, 0L)
+
+    fun markPrayerTimesUpdated(context: Context) {
+        prefs(context).edit { putLong(TIMES_UPDATED_AT, System.currentTimeMillis()) }
+    }
+
+    /** At most one "allow all the time" prompt a day, like the blocker prompt. */
+    fun shouldPromptBackgroundLocation(context: Context): Boolean =
+        isAutoLocationStuck(context) &&
+            prefs(context).getString(LOCATION_PROMPT_DATE, null) != todayKey()
+
+    fun markBackgroundLocationPrompted(context: Context) {
+        prefs(context).edit { putString(LOCATION_PROMPT_DATE, todayKey()) }
     }
 
     fun getUserName(context: Context): String {
