@@ -16,6 +16,8 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- Only for publishing a streak snapshot when the user taps publish. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Only to hand a downloaded update to Android's installer, which asks first. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
@@ -52,6 +54,13 @@
             android:name=".ui.BackupActivity"
             android:exported="false"
             android:label="Backup"
+            android:theme="@style/Theme.JustPray" />
+
+        <!-- Reached from Settings and from the Classic layout. -->
+        <activity
+            android:name=".ui.UpdateActivity"
+            android:exported="false"
+            android:label="App updates"
             android:theme="@style/Theme.JustPray" />
 
         <service

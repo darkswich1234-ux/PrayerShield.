@@ -35,6 +35,7 @@ import com.google.android.material.card.MaterialCardView
 import com.google.android.material.progressindicator.CircularProgressIndicator
 import com.prayershield.app.ui.BackupActivity
 import com.prayershield.app.ui.ComposeDashboard
+import com.prayershield.app.ui.UpdateActivity
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -288,6 +289,10 @@ class MainActivity : AppCompatActivity() {
         // into it has to be here as well as in the new dashboard's Settings.
         findViewById<Button>(R.id.btnBackup).setOnClickListener {
             startActivity(Intent(this, BackupActivity::class.java))
+        }
+
+        findViewById<Button>(R.id.btnUpdate).setOnClickListener {
+            startActivity(Intent(this, UpdateActivity::class.java))
         }
 
         val checkboxSafeTimes = findViewById<CheckBox>(R.id.checkboxSafeTimes)

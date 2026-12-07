@@ -1039,6 +1039,12 @@ fun ProtectTab(
         BackupSettingsCard()
 
         Spacer(Modifier.height(32.dp))
+        Text("App updates", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(12.dp))
+
+        UpdateSettingsCard()
+
+        Spacer(Modifier.height(32.dp))
 
         Button(
             onClick = {

@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Only the generated share cards are exposed, and only for the app the user picks. -->
+<!-- Only the generated share cards and a downloaded update are exposed, and only
+     to the app the user picks (or to Android's installer). -->
 <paths>
     <cache-path name="share" path="share/" />
+    <cache-path name="updates" path="updates/" />
 </paths>
